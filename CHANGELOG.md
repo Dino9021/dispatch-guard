@@ -33,6 +33,12 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.84.3
+
+- **瀏覽器分頁標題的「誰在用」改成兩個字元的代號。**擁有者 2026-12-04：分頁一窄，完整角色名稱顯示不完，反而看不出是誰在用。現在是專案的
+  第一個英文字母加上 1–9、再來 A–Z，例如 `[M9449-1 D1]`。每個角色的代號固定記在登記檔裡；`list` 顯示 `D1 = DispatchGuard-Mac`。
+  同一個字母超過 35 個角色時，才回收最久沒用、而且目前沒持有瀏覽器的代號。ADR `Memory/tasks/20261204-114807-browser-tab-who-code/`。
+
 ## 0.84.2
 
 - **背景子任務因 API 錯誤死掉時，下一次派工就釋放它的名額。**擁有者交辦（Game-G3 回報，2026-12-04）：一個被 Claude Code 自動放到
@@ -3894,6 +3900,13 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.84.3
+
+- **The "who" in a browser tab tag is a 2-character code.** Owner 2026-12-04: a narrow tab cut the full role off, so
+  nobody could tell who held it. It is now the project's first letter plus 1-9 then A-Z, e.g. `[M9449-1 D1]`; each role
+  keeps its code in the registry, and `list` shows `D1 = DispatchGuard-Mac`. Only past 35 roles on one letter is the
+  least recently used code of a role holding no browser recycled. ADR `Memory/tasks/20261204-114807-browser-tab-who-code/`.
 
 ## 0.84.2
 

@@ -142,6 +142,49 @@ function update(fn) {
   }
 }
 
+// ---------------------------------------------------------------- who codes (0.84.3)
+// A tab shows a 2-character code, not the full role: narrow tabs cut a long name off (owner 2026-12-04). The code is
+// the project's first letter + 1-9 then A-Z, fixed per role in the registry's `codes` map, so an old tab never names
+// a stranger. ADR Memory/tasks/20261204-114807-browser-tab-who-code.
+const CODE_CHARS = '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function projectLetter() {
+  let d = process.cwd();
+  for (;;) {
+    if (fs.existsSync(path.join(d, '.git'))) break;
+    const up = path.dirname(d);
+    if (up === d) { d = process.cwd(); break; }
+    d = up;
+  }
+  const m = /[A-Za-z]/.exec(path.basename(d));
+  return m ? m[0].toUpperCase() : 'X';
+}
+
+// Inside update() only: the role's code, assigning one under the lock when it has none (ADR D2).
+function assignWho(g, role) {
+  g.codes = g.codes || {};
+  const mine = g.codes[role];
+  if (mine) { mine.at = now(); return mine.who; }
+  const letter = projectLetter();
+  const taken = new Set(Object.values(g.codes).map((c) => c.who));
+  let pick = null;
+  for (const c of CODE_CHARS) if (!taken.has(letter + c)) { pick = letter + c; break; }
+  if (!pick) {
+    const busy = new Set(Object.values(g.entries).map((e) => e.role).filter(Boolean));
+    const old = Object.entries(g.codes).filter(([r, c]) => c.who[0] === letter && !busy.has(r))
+      .sort((x, y) => x[1].at - y[1].at)[0];
+    if (!old) refuse('all 35 codes for ' + letter + ' belong to roles holding a browser; see "list".');
+    delete g.codes[old[0]];
+    pick = old[1].who;
+  }
+  g.codes[role] = { who: pick, at: now() };
+  return pick;
+}
+
+// The label a tab shows for `role`: its code, the role itself for an entry from before 0.84.3, or 閒置.
+const whoLabel = (reg, entry, role) => (!role || role === IDLE ? IDLE
+  : (entry && entry.role === role && entry.who) || (reg.codes && reg.codes[role] && reg.codes[role].who) || role);
+
 // ---------------------------------------------------------------- processes (never used to kill)
 
 function powershell(command) {
@@ -319,7 +362,7 @@ async function relabel(entry, pick) {
     if (role === undefined) continue;
     let idx = mine ? mine.idx : 0;
     if (!idx) { idx = 1; while (used.has(idx)) idx++; used.add(idx); }
-    const tag = tagText(entry.kind, entry.port, idx, role);
+    const tag = tagText(entry.kind, entry.port, idx, whoLabel(readRegistry(), entry, role));
     try { await setTag(t, tag); out.push(tag + t.url); } catch (e) { out.push('skip (' + e.message + '): ' + t.url); }
   }
   return out;
@@ -352,7 +395,8 @@ async function keep(port) {
   let misses = 0;
   try {
     for (;;) {
-      const entry = readRegistry().entries[String(port)];
+      const reg = readRegistry();
+      const entry = reg.entries[String(port)];
       if (!entry || entry.state !== 'open') return;
       const ws = await browserWs(port);
       if (!ws) { if (++misses >= 5) return; await sleep(1000); continue; }
@@ -369,7 +413,7 @@ async function keep(port) {
         if (!idx) { idx = 1; while (used.has(idx)) idx++; }
         used.add(idx);
         seen.set(t.id, idx);
-        try { await setTag(t, tagText(entry.kind, port, idx, entry.role)); } catch { /* chrome:// page, a dialog, loading */ }
+        try { await setTag(t, tagText(entry.kind, port, idx, whoLabel(reg, entry, entry.role))); } catch { /* chrome:// page, a dialog, loading */ }
       }
       await sleep(1000);
     }
@@ -404,7 +448,7 @@ async function refresh() {
         if (!e || e.state !== p.from || e.since !== p.since) continue; // changed meanwhile: leave it
         if (p.to === 'closed' && e.kind === 'A') { delete r.entries[k]; continue; }
         e.state = p.to;
-        if (p.to === 'closed') { e.role = null; e.session = null; e.ws = null; }
+        if (p.to === 'closed') { e.role = null; e.who = null; e.session = null; e.ws = null; }
         e.since = now();
       }
     });
@@ -526,7 +570,7 @@ async function cmdOpen(a) {
   update((g) => {
     const e = g.entries[String(port)];
     if (e && e.state !== 'closed') refuse('number ' + port + ' was taken meanwhile by ' + (e.role || '?') + '.');
-    g.entries[String(port)] = { port, kind, state: 'pending', role, session: a.session || null, ws: null,
+    g.entries[String(port)] = { port, kind, state: 'pending', role, who: assignWho(g, role), session: a.session || null, ws: null,
       profile: profile || null, note: a.note || (e && e.note) || null, since: now() };
   });
   const fail = (msg) => {
@@ -564,7 +608,7 @@ async function cmdOpen(a) {
   });
   const done = await relabel(entry, () => role);
   ensureKeeper(port);
-  console.log('opened ' + kind + port + (entry.note ? ' (' + entry.note + ')' : '') + ' for ' + role + ': ' + base(port));
+  console.log('opened ' + kind + port + (entry.note ? ' (' + entry.note + ')' : '') + ' for ' + role + ' (tabs show ' + entry.who + '): ' + base(port));
   for (const l of done) console.log('  ' + l);
   if (kind === 'M') {
     const n = interactiveUsers();
@@ -595,11 +639,12 @@ async function cmdClaim(port, a) {
     const x = g.entries[String(e.port)];
     if (!x || x.state !== 'open' || x.ws !== e.ws || (x.role && x.role !== role && !take)) refuse('number ' + e.port + ' changed meanwhile; try again.');
     if (take) fs.appendFileSync(TAKEOVER_LOG(), JSON.stringify({ time: iso(now()), port: e.port, from: x.role, fromSession: x.session, to: role, toSession: a.session || null, why: a.takeOver }) + '\n');
-    Object.assign(x, { role, session: a.session || x.session, since: now() });
+    Object.assign(x, { role, who: assignWho(g, role), session: a.session || x.session, since: now() });
+    e.who = x.who;
   });
-  if (take) await relabel(Object.assign({}, e, { role }), () => role); // the taker owns every tab (ADR D3)
+  if (take) await relabel(Object.assign({}, e, { role }), () => role); // the taker owns every tab (ADR D3), with its code
   ensureKeeper(e.port);
-  console.log((take ? 'took over ' : 'claimed ') + e.kind + e.port + ' for ' + role + ': ' + base(e.port));
+  console.log((take ? 'took over ' : 'claimed ') + e.kind + e.port + ' for ' + role + ' (tabs show ' + e.who + '): ' + base(e.port));
 }
 
 async function cmdLabel(port, a) {
@@ -641,7 +686,7 @@ async function cmdRelease(port, a) {
   if (e.role !== role) refuse('number ' + e.port + ' is not held by ' + role + '.');
   if (e.kind === 'A') return closeA(e);
   // ⛔ An M browser is never closed by the tool (ADR O8): tabs become 閒置 and the owner closes the window.
-  update((g) => { const x = g.entries[String(e.port)]; Object.assign(x, { role: null, session: null, since: now() }); });
+  update((g) => { const x = g.entries[String(e.port)]; Object.assign(x, { role: null, who: null, session: null, since: now() }); });
   const out = await relabel(Object.assign({}, e, { role: null }), () => IDLE);
   for (const l of out) console.log(l);
   console.log('released M' + e.port + ': every tab is ' + IDLE + '; the window stays open until the owner closes it.');
@@ -693,7 +738,7 @@ async function cmdList() {
     let tabs = '-';
     if (e.state === 'open') { try { tabs = String((await pages(e.port)).length); } catch { tabs = '?'; } }
     const age = Math.round((now() - e.since) / 60000);
-    console.log([e.kind + e.port, e.state, e.role || IDLE, 'session ' + (e.session || '-'), 'since ' + iso(e.since) + ' (' + age + ' min)',
+    console.log([e.kind + e.port, e.state, e.role ? whoLabel(reg, e, e.role) + ' = ' + e.role : IDLE, 'session ' + (e.session || '-'), 'since ' + iso(e.since) + ' (' + age + ' min)',
       'tabs ' + tabs, e.note ? 'note: ' + e.note : '', e.why ? 'why: ' + e.why : ''].filter(Boolean).join(' | '));
   }
 }
@@ -762,7 +807,7 @@ async function main(argv) {
   }
 }
 
-module.exports = { ownedByBrowserTool, ranges };
+module.exports = { ownedByBrowserTool, ranges, assignWho, projectLetter };
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => {

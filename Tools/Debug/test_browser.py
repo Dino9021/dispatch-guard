@@ -221,7 +221,10 @@ def main():
             assert os.path.isdir(prof) and os.path.dirname(prof) == scratch and \
                 os.path.basename(prof).startswith("chrome-a-9385-"), prof
             # about:blank has no title of its own: exactly ONE tag (0.84.0 put two there, measured live).
-            assert "[A9385-1 T1]" in titles(9385), titles(9385)
+            # ⭐ 0.84.3: tabs show a 2-character code (project letter + 1-9/A-Z), fixed per role; the test repository
+            # folder is "repo", so T1 is R1 (ADR Memory/tasks/20261204-114807-browser-tab-who-code).
+            assert "[A9385-1 R1]" in titles(9385), titles(9385)
+            assert json.load(open(reg_path, encoding="utf-8"))["codes"]["T1"]["who"] == "R1"
             assert not any(t.count("[A9385-") > 1 for t in titles(9385)), "a tab carries two tags: %r" % titles(9385)
             ok("test_open_a_fresh_profile_exclusive (+ first tab labelled at launch)")
             good = json.loads(tool("_listener", 9385, prof).stdout)
@@ -229,7 +232,7 @@ def main():
             assert good["ok"] is True and bad["ok"] is False, (good, bad)
             ok("test_listener_check_profile_and_loopback (A5 measured: the listener holds the profile)")
             get(9385, "/json/new?" + web + "one.html", "PUT")
-            wait(lambda: any(t == "[A9385-2 T1] One" for t in titles(9385)), 10, "the keeper to label a new tab")
+            wait(lambda: any(t == "[A9385-2 R1] One" for t in titles(9385)), 10, "the keeper to label a new tab")
             ok("keeper labels a new tab with the holder's role")
             r = tabs("keep", 9385, timeout=20)
             assert r.returncode == 2 and "REFUSED" in r.stderr, (r.stdout, r.stderr)
@@ -263,7 +266,24 @@ def main():
             assert r.returncode == 0 and "took over" in r.stdout, (r.stdout, r.stderr)
             log = open(os.path.join(sdir, "browsers", "take-over.log"), encoding="utf-8").read()
             assert '"from": "T1"' in log.replace('":"', '": "') or '"from":"T1"' in log, log
-            assert all(" T2]" in t for t in titles(9385) if t.startswith("[A9385-")), titles(9385)
+            assert all(" R2]" in t for t in titles(9385) if t.startswith("[A9385-")), titles(9385)
+            lst = tool("list").stdout
+            assert "R2 = T2" in lst, lst
+            # the code sequence and recycling, in-process: 1-9 then A-Z; a role keeps its code; with all 35 assigned the
+            # least recently used code of a role holding NO browser is recycled, never one in use (ADR D2)
+            js = (
+                "const b=require(process.argv[1]);const C='123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';"
+                "const g={entries:{9:{role:'X1'}},codes:{}};"
+                "for(let i=0;i<35;i++)g.codes['X'+(i+1)]={who:'R'+C[i],at:1000+i};"
+                "const fresh={entries:{},codes:{}};const seq=[];for(let i=0;i<11;i++)seq.push(b.assignWho(fresh,'Y'+i));"
+                "console.log(JSON.stringify({letter:b.projectLetter(),seq:seq.join(','),again:b.assignWho(fresh,'Y0'),"
+                "recycled:b.assignWho(g,'NEW')}));")
+            r = subprocess.run([node, "-e", js, TOOL], capture_output=True,
+                               text=True, cwd=repo)
+            got = json.loads(r.stdout or "{}")
+            assert got.get("letter") == "R" and got.get("seq") == "R1,R2,R3,R4,R5,R6,R7,R8,R9,RA,RB", (r.stdout, r.stderr)
+            assert got.get("again") == "R1" and got.get("recycled") == "R2", got
+            ok("test_who_code_sequence_and_recycling")
             ok("take-over is logged and the taker owns every tab")
 
             # --- lock: never broken automatically
@@ -303,7 +323,7 @@ def main():
             assert r.returncode == 0 and "opened M9380 (test-account)" in r.stdout, (r.stdout, r.stderr)
             assert os.path.normcase(registry()["9380"]["profile"]) == os.path.normcase(
                 os.path.join(sdir, "browsers", "profiles", "9380")), registry()["9380"]
-            assert "[M9380-1 G1]" in titles(9380), titles(9380)
+            assert "[M9380-1 R3]" in titles(9380), titles(9380)
             refused(tool("close", 9380, "--role", "G1"), "never closes an M browser")
             r = tool("release", 9380, "--role", "G1")
             assert r.returncode == 0, (r.stdout, r.stderr)

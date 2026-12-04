@@ -77,9 +77,13 @@ const { chromium } = require('playwright-core');
 
 ## Tab names
 
-- `[M9401-2 G1] <page title>` means an M browser, number 9401, tab 2, used by role G1.
+- `[M9401-2 G3] <page title>` means an M browser, number 9401, tab 2, used by the role whose code is G3.
 - `[A9455-1 閒置] <page title>` means an A browser, tab 1, idle.
-- The first tab is labelled at launch. A keeper labels every new tab with the holder's role (or `閒置`) and puts the label back after a navigation.
+- **The "who" part is a 2-character code, never the full role (0.84.3)**, so a narrow tab still shows it (owner
+  2026-12-04): the first letter of the project (the repository the tool runs in), then 1-9 and A-Z. Each role keeps
+  its code for good; `open` and `claim` print it, and `list` shows `G3 = Game-G3`. Only when 35 roles share one
+  letter is the least recently used code of a role holding no browser recycled.
+- The first tab is labelled at launch. A keeper labels every new tab with the holder's code (or `閒置`) and puts the label back after a navigation.
 - `chrome://` pages, such as a new tab page, cannot be labelled until they navigate to a web page.
 - **`閒置` means nobody is using it.** The holder of that browser may reuse or close an idle tab. The owner may close any idle tab or window. An M window with every tab `閒置` is unused: the owner closes it when they choose.
 
