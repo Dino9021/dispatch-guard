@@ -3337,6 +3337,9 @@ def claim_slot(root, sdir, cfg, session_id, slots, tool_use_id, folder=None, des
                     % (i, ", background agent %s" % agent if agent else ""))
         except OSError:
             pass
+        # ⭐ 0.84.2: a background holder that died on an API error goes now, not at the TTL (ADR 20261204-113240).
+        if os.path.exists(p):
+            release_dead_background(root, sdir, cfg, session_id, i)
     beyond = sum(1 for i in range(slots, cfg["max_slots"])
                  if os.path.exists(state_path(sdir, session_id, "slot%d" % i)))
     for i in range(max(0, slots - beyond)):
@@ -3687,6 +3690,76 @@ def on_background_launch(payload, root, sdir, cfg, agent):
                         systemMessage="dispatch-guard: sub-agent %r runs in the background; its "
                                       "dispatch slot stays held until it finishes."
                                       % (held.get("desc") or agent))
+
+
+def agent_died_on_api_error(sid, agent, quiet_s=120, budget_s=1.5):
+    """The error code when a background agent's own Claude Code record shows it ENDED on an API error, else None.
+
+    ⛔ AN AGENT THAT DIES ON AN API ERROR FIRES NO SubagentStop THAT RELEASES IT (0.84.2; ADR
+    Memory/tasks/20261204-113240-bg-agent-api-error-release). Measured 2026-12-04 (Game-G3): oauth_org_not_allowed at
+    11:24, the harness forgot the task (TaskStop: "No task found"), and every dispatch was refused until the TTL at 11:54.
+    ALL of these must hold (D2): `agent-<id>.meta.json` says `finished: true`; the transcript's last complete line has
+    `isApiErrorMessage: true`; neither file changed for `quiet_s` (an automatic retry continues within a second and has
+    no `finished` - F6). Anything missing, ambiguous or unreadable answers None, and the TTL stays the backstop.
+    ⚠ Bounded (round-2 finding): one stat per project folder, abandoned after `budget_s`.
+    """
+    try:
+        base = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude"),
+                            "projects")
+        end, hits = time.time() + budget_s, []
+        with os.scandir(base) as entries:
+            for e in entries:
+                if time.time() > end:
+                    return None
+                m = os.path.join(e.path, str(sid), "subagents", "agent-%s.meta.json" % agent)
+                if os.path.isfile(m):
+                    hits.append(m)
+        if len(hits) != 1:
+            return None
+        meta = hits[0]
+        transcript = meta[:-len(".meta.json")] + ".jsonl"
+        if time.time() - max(os.path.getmtime(meta), os.path.getmtime(transcript)) < quiet_s:
+            return None
+        with open(meta, encoding="utf-8") as f:
+            if json.load(f).get("finished") is not True:
+                return None
+        with open(transcript, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 65536))
+            lines = [ln for ln in f.read().split(b"\n") if ln.strip()]
+        last = json.loads(lines[-1].decode("utf-8")) if lines else {}
+        return str(last.get("error") or "api_error") if last.get("isApiErrorMessage") is True else None
+    except Exception:
+        return None
+
+
+def release_dead_background(root, sdir, cfg, session_id, i):
+    """Release slot `i` when it holds a background agent that died on an API error (ADR D1-D3). Never raises."""
+    p = state_path(sdir, session_id, "slot%d" % i)
+    try:
+        with open(p, encoding="utf-8") as f:
+            held = json.loads(f.read())
+        agent = held.get("agent") if isinstance(held, dict) else None
+        if not agent:
+            return
+        prefix = "%s.bgkid-%s-" % (safe_session(session_id), _bg_key(agent))
+        if glob.glob(os.path.join(sdir, "state", glob.escape(prefix) + "*")):
+            return                     # it started background work of its own: today's TTL rule (D2d)
+        err = agent_died_on_api_error(session_id, agent)
+        if not err:
+            return
+        with open(p, encoding="utf-8") as f:   # re-read: still the same claim? (D3; T0 is the residual)
+            again = json.loads(f.read())
+        if not isinstance(again, dict) or again.get("agent") != agent or again.get("id") != held.get("id"):
+            return
+        root = held.get("root") or root
+        if _release_background(root, sdir, session_id, agent, p,
+                               state_path(sdir, session_id, "bgslot-" + _bg_key(agent)), [],
+                               "died on API error %s" % err):
+            record_progress(root, cfg, held.get("folder"), held.get("desc"), held.get("at"),
+                            "DIED on an API error (%s) - slot released" % err)
+    except Exception as exc:
+        log(root, "DEAD-CHECK-FAILED slot%d %r" % (i, exc))
 
 
 def _release_background(root, sdir, sid, agent, p, pointer, kid_files, how, marker="bgdone-"):
@@ -6124,6 +6197,66 @@ def selftest():
                   encoding="utf-8") as fh:
             assert "HELD-NOTE-FAILED" in fh.read(), "the note failed and nothing said so"
         assert release_slot(sd, cfg_s, "s1", "tool_D")
+
+    # ⭐ 0.84.2: A BACKGROUND HOLDER THAT DIED ON AN API ERROR IS RELEASED AT THE NEXT DISPATCH - and nothing else is
+    # (ADR Memory/tasks/20261204-113240-bg-agent-api-error-release D2). Its own Claude Code record is faked here.
+    with tempfile.TemporaryDirectory() as sd:
+        saved_cfgdir = os.environ.get("CLAUDE_CONFIG_DIR")
+        os.environ["CLAUDE_CONFIG_DIR"] = cd = os.path.join(sd, "cc")
+        try:
+            cfg_s = dict(DEFAULTS)
+            sub = os.path.join(cd, "projects", "-repo", "s1", "subagents")
+            os.makedirs(sub)
+            os.makedirs(os.path.join(sd, "state"))
+            old = time.time() - 600
+
+            def record(agent, finished=True, last=None, age=old):
+                with open(os.path.join(sub, "agent-%s.meta.json" % agent), "w") as fh:
+                    json.dump({"requestShape": "background", **({"finished": finished} if finished is not None
+                                                               else {})}, fh)
+                with open(os.path.join(sub, "agent-%s.jsonl" % agent), "w") as fh:
+                    fh.write(json.dumps({"type": "user"}) + "\n" + json.dumps(last or {
+                        "type": "assistant", "isApiErrorMessage": True, "error": "oauth_org_not_allowed"}) + "\n")
+                for f in ("meta.json", "jsonl"):
+                    os.utime(os.path.join(sub, "agent-%s.%s" % (agent, f)), (age, age))
+
+            def hold(agent):
+                with open(state_path(sd, "s1", "slot0"), "w") as fh:
+                    json.dump({"id": "tool_" + agent, "agent": agent, "desc": "bg " + agent, "at": old}, fh)
+                with open(state_path(sd, "s1", "bgslot-" + _bg_key(agent)), "w") as fh:
+                    fh.write("0")
+
+            record("aDead")
+            assert agent_died_on_api_error("s1", "aDead") == "oauth_org_not_allowed"
+            hold("aDead")
+            assert claim_slot(sd, sd, cfg_s, "s1", 1, "tool_next", None, "next"), \
+                "a background holder that died on an API error still holds its slot"
+            assert not os.path.exists(state_path(sd, "s1", "bgslot-" + _bg_key("aDead")))
+            assert release_slot(sd, cfg_s, "s1", "tool_next")
+            # every other shape keeps the slot: not finished, a normal end, a fresh file, children of its own
+            for agent, kw in (("aRun", {"finished": None}), ("aOk", {"last": {"type": "assistant"}}),
+                              ("aRetry", {"age": time.time()})):
+                record(agent, **kw)
+                assert agent_died_on_api_error("s1", agent) is None, agent
+                hold(agent)
+                assert not claim_slot(sd, sd, cfg_s, "s1", 1, "tool_x", None, "x"), agent
+                os.remove(state_path(sd, "s1", "slot0"))
+            record("aKids")
+            hold("aKids")
+            open(state_path(sd, "s1", "bgkid-%s-%s" % (_bg_key("aKids"), "k1")), "w").close()
+            assert not claim_slot(sd, sd, cfg_s, "s1", 1, "tool_y", None, "y"), "a holder with children was released"
+            # two matching records are ambiguous: not died
+            os.makedirs(os.path.join(cd, "projects", "-other", "s1", "subagents"))
+            import shutil as _sh
+            for f in ("meta.json", "jsonl"):
+                _sh.copy(os.path.join(sub, "agent-aDead.%s" % f),
+                         os.path.join(cd, "projects", "-other", "s1", "subagents", "agent-aDead.%s" % f))
+            assert agent_died_on_api_error("s1", "aDead") is None, "an ambiguous lookup answered died"
+        finally:
+            if saved_cfgdir is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = saved_cfgdir
 
     # ⛔ ULTRACODE IS REFUSED, EVERY TOOL, EVERY CALL. max and below proceed. This is the
     # rule the owner asked to be hard rather than advisory: ultracode re-states its workflow

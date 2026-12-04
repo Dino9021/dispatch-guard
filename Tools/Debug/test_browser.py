@@ -104,8 +104,14 @@ def kill_test_processes(marker):
 
 
 def npx_playwright_root():
-    """A node_modules folder holding playwright-core, for A1 when no global install exists (npx cache)."""
-    base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "npm-cache", "_npx") if WIN else \
+    """A node_modules folder holding playwright-core, for A1: the global install (`npm root -g`, what the tool itself
+    uses), else the npx cache. The global one was never looked at before 0.84.2, so a Mac with only a global install
+    reported A1 as not measured."""
+    r = subprocess.run("npm root -g", shell=True, capture_output=True, text=True)
+    root = r.stdout.strip()
+    if root and os.path.isfile(os.path.join(root, "playwright-core", "package.json")):
+        return root
+    base =os.path.join(os.environ.get("LOCALAPPDATA", ""), "npm-cache", "_npx") if WIN else \
         os.path.expanduser("~/.npm/_npx")
     hits = sorted(glob.glob(os.path.join(base, "*", "node_modules", "playwright-core", "package.json")))
     stable = [h for h in hits if "alpha" not in open(h, encoding="utf-8").read()[:400]]

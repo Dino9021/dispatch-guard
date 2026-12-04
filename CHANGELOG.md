@@ -33,6 +33,14 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.84.2
+
+- **背景子任務因 API 錯誤死掉時，下一次派工就釋放它的名額。**擁有者交辦（Game-G3 回報，2026-12-04）：一個被 Claude Code 自動放到
+  背景的子任務因 `oauth_org_not_allowed` 死掉，Claude Code 沒有發出結束事件、也忘了這個任務，名額要等 30 分鐘沒動靜才收回，期間每次派工都被拒。
+  現在派工前會看 Claude Code 自己的紀錄：子任務標記為已結束、最後一筆是 API 錯誤、而且靜止 2 分鐘以上、又沒有自己的背景工作時，立刻釋放並記入
+  進度表。審查兩輪後由擁有者裁定接受兩個極端情況的殘留風險。ADR `Memory/tasks/20261204-113240-bg-agent-api-error-release/`。
+- **瀏覽器測試會先找全域安裝的 playwright-core。**之前只找 npx 快取，只用 `npm i -g playwright-core` 安裝的 Mac 會顯示 A1 沒量到。
+
 ## 0.84.1
 
 - **修正：沒有標題的分頁（about:blank，也就是每個瀏覽器的第一個分頁）被標了兩次**，變成 `[A9450-1 WIN] [A9450-1 WIN]`。
@@ -3886,6 +3894,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.84.2
+
+- **A background agent that died on an API error frees its slot at the next dispatch.** Owner's request (reported by
+  Game-G3, 2026-12-04): a harness-backgrounded agent died on `oauth_org_not_allowed`; no SubagentStop released it, the
+  harness forgot the task, and every dispatch was refused until the 30-minute silence TTL. The gate now reads the
+  agent's own Claude Code record before refusing: finished, last line an API error, quiet for 2 minutes, no
+  background work of its own -> released at once, with a progress row. Two reviews, then the owner accepted two
+  edge-case residuals. ADR `Memory/tasks/20261204-113240-bg-agent-api-error-release/`.
+- **The browser test looks for a global playwright-core first.** It only searched the npx cache, so a Mac with
+  only `npm i -g playwright-core` reported A1 as not measured.
 
 ## 0.84.1
 
