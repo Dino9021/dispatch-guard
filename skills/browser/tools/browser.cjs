@@ -24,7 +24,9 @@ const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 
 const IDLE = '閒置';
-const TAG = /^\[([MA])(\d+)-(\d+) ([^\]]*)\] /;
+// A page with no title of its own shows the tag WITHOUT its trailing space: document.title trims it (measured
+// live on about:blank, 0.84.0 labelled it twice). So the tag ends in a space OR the end of the title.
+const TAG = /^\[([MA])(\d+)-(\d+) ([^\]]*)\]( |$)/;
 const WIN = process.platform === 'win32';
 const MAC = process.platform === 'darwin';
 const DEFAULT_RANGES = { M: '9400-9449', A: '9450-9499' };
@@ -285,9 +287,10 @@ async function pages(port) {
 
 // ⛔ Its own regex and its own globals. It must never meet the 0.81.0 observer on one page (ADR D6).
 const OBSERVER = (tag) => `(() => {
-  const strip = (t) => t.replace(/^\\[[MA]\\d+-\\d+ [^\\]]*\\] /, '');
+  const strip = (t) => t.replace(/^\\[[MA]\\d+-\\d+ [^\\]]*\\]( |$)/, '');
   window.__dgTabTagText = ${JSON.stringify(tag)};
-  const fix = () => { const want = window.__dgTabTagText + strip(document.title); if (document.title !== want) document.title = want; };
+  // Compare trimmed: document.title drops a trailing space, so an untitled page would otherwise loop for ever.
+  const fix = () => { const want = window.__dgTabTagText + strip(document.title); if (document.title.trim() !== want.trim()) document.title = want; };
   fix();
   if (!window.__dgTabTag) {
     window.__dgTabTag = new MutationObserver(fix);
@@ -603,6 +606,7 @@ async function cmdLabel(port, a) {
   const role = needRole(a);
   const e = await liveEntry(port, role);
   if (e.role !== role) refuse('claim number ' + e.port + ' first.');
+  ensureKeeper(e.port);
   const out = await relabel(e, (t, cur) => {
     if (a.urlPart) return t.url.includes(a.urlPart) ? role : undefined;
     return !cur || cur.role === IDLE ? role : undefined;
@@ -670,6 +674,7 @@ async function cmdRun(port, a) {
   if (e.role !== role) refuse('claim number ' + e.port + ' first.');
   const script = a._[2];
   if (!script) refuse('run <port> --role <role> <script> [args...]');
+  ensureKeeper(e.port); // a keeper that exited (a browser hiccup, an identity change) is restarted by any use
   const root = nodeRoot();
   if (!playwrightVersion(root)) refuse('playwright-core is not installed globally (npm root: ' + (root || '?') + '). Install it: npm i -g playwright-core');
   const env = Object.assign({}, process.env, {

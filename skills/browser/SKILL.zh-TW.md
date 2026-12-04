@@ -22,7 +22,7 @@
 
 ## 規則
 
-1. **不要自己開瀏覽器，也不要讓 Playwright 開。** 不用 `chromium.launch()`，不手動加 `--remote-debugging-port`，這類工作也不用 Playwright MCP。一律用 `open`。
+1. **不要自己開瀏覽器，也不要讓 Playwright 開。** 不用 `chromium.launch()`，不手動加 `--remote-debugging-port`，這類工作也不用 Playwright MCP。一律用 `open`。（已經有自己啟動程式、而且用範圍**外** port 的專案可以照舊；見下方「其他瀏覽器」。）
 2. **先登記再碰。** 一個編號同時只屬於一個角色。`open` 和 `claim` 遇到別的角色持有的編號會拒絕，並說出是誰、從什麼時候開始持有。
 3. **別人的編號：先傳訊息給那個角色**（cowork：先查角色，再送訊息）。之後真的必要，才用 `claim <port> --role <你> --take-over "<原因>"`。這會留紀錄，而且之後那個瀏覽器的每個分頁都歸你。
 4. **開自己的分頁，只關自己的分頁。** 絕不關整個瀏覽器或它的第一個分頁，絕不關標著別的角色的分頁。

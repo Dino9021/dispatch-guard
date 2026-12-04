@@ -33,6 +33,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.84.1
+
+- **修正：沒有標題的分頁（about:blank，也就是每個瀏覽器的第一個分頁）被標了兩次**，變成 `[A9450-1 WIN] [A9450-1 WIN]`。
+  瀏覽器會把標題最後的空白刪掉，比對標籤的規則因此認不出已經標過。WIN 用已安裝的 0.84.0 實際開一個 A 瀏覽器時發現；
+  測試現在會檢查每個分頁只有一個標籤。
+- **修正：看守程式（keeper）停掉後沒人重啟。** 它在瀏覽器身分對不上時會結束；現在 `run` 和 `label` 都會把它重新叫起來。
+- skill 規則 1 補一句：已經用自己的程式、在範圍**外** port 開瀏覽器的專案可以照舊。
+- 實測（跨兩次獨立的指令）：`open` 結束後，Chrome 和看守程式都還活著，新分頁會被標上。
+
 ## 0.84.0
 
 - **新功能：`browser` skill —— 代理用的瀏覽器有編號、有登記、有標籤。** 擁有者 2026-12-04 要求：代理要能用互動方式開瀏覽器
@@ -3877,6 +3886,16 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.84.1
+
+- **Fix: a tab with no title of its own (about:blank, every browser's first tab) was labelled twice**,
+  `[A9450-1 WIN] [A9450-1 WIN]`. document.title drops the trailing space, so the tag pattern missed the tag already
+  there. Found by WIN on a live A browser opened with the installed 0.84.0; the test now asserts one tag per tab.
+- **Fix: a keeper that exited was never restarted.** It exits when the browser identity does not match; `run` and
+  `label` now start it again.
+- Skill rule 1 gains a qualifier: a project that already launches its own browser on ports OUTSIDE the ranges may keep it.
+- Measured across two separate tool calls: after `open` returns, Chrome and the keeper live on and label new tabs.
 
 ## 0.84.0
 

@@ -214,7 +214,9 @@ def main():
             prof = e["profile"]
             assert os.path.isdir(prof) and os.path.dirname(prof) == scratch and \
                 os.path.basename(prof).startswith("chrome-a-9385-"), prof
-            assert any(t.startswith("[A9385-1 T1] ") for t in titles(9385)), titles(9385)
+            # about:blank has no title of its own: exactly ONE tag (0.84.0 put two there, measured live).
+            assert "[A9385-1 T1]" in titles(9385), titles(9385)
+            assert not any(t.count("[A9385-") > 1 for t in titles(9385)), "a tab carries two tags: %r" % titles(9385)
             ok("test_open_a_fresh_profile_exclusive (+ first tab labelled at launch)")
             good = json.loads(tool("_listener", 9385, prof).stdout)
             bad = json.loads(tool("_listener", 9385, os.path.join(d, "not-this-profile")).stdout)
@@ -255,7 +257,7 @@ def main():
             assert r.returncode == 0 and "took over" in r.stdout, (r.stdout, r.stderr)
             log = open(os.path.join(sdir, "browsers", "take-over.log"), encoding="utf-8").read()
             assert '"from": "T1"' in log.replace('":"', '": "') or '"from":"T1"' in log, log
-            assert all(" T2] " in t for t in titles(9385) if t.startswith("[A9385-")), titles(9385)
+            assert all(" T2]" in t for t in titles(9385) if t.startswith("[A9385-")), titles(9385)
             ok("take-over is logged and the taker owns every tab")
 
             # --- lock: never broken automatically
@@ -295,13 +297,14 @@ def main():
             assert r.returncode == 0 and "opened M9380 (test-account)" in r.stdout, (r.stdout, r.stderr)
             assert os.path.normcase(registry()["9380"]["profile"]) == os.path.normcase(
                 os.path.join(sdir, "browsers", "profiles", "9380")), registry()["9380"]
-            assert any(t.startswith("[M9380-1 G1] ") for t in titles(9380)), titles(9380)
+            assert "[M9380-1 G1]" in titles(9380), titles(9380)
             refused(tool("close", 9380, "--role", "G1"), "never closes an M browser")
             r = tool("release", 9380, "--role", "G1")
             assert r.returncode == 0, (r.stdout, r.stderr)
             e = registry()["9380"]
             assert e["state"] == "open" and e["role"] is None and listening(9380), e
-            assert all(" 閒置] " in t for t in titles(9380) if t.startswith("[M9380-")), titles(9380)
+            assert all(" 閒置]" in t and t.count("[M9380-") == 1 for t in titles(9380) if t.startswith("[M9380-")), \
+                titles(9380)
             refused(tool("open", "--kind", "M", "--role", "G2", "--note", "test-account"), "claim")
             r = tool("claim", 9380, "--role", "G2")
             assert r.returncode == 0 and "claimed M9380" in r.stdout, (r.stdout, r.stderr)

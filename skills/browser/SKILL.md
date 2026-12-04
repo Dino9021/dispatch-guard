@@ -23,7 +23,7 @@ Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json
 
 ## The rules
 
-1. **Never launch a browser yourself, and never let Playwright launch one.** No `chromium.launch()`, no `--remote-debugging-port` by hand, no Playwright MCP for this work. Use `open`.
+1. **Never launch a browser yourself, and never let Playwright launch one.** No `chromium.launch()`, no `--remote-debugging-port` by hand, no Playwright MCP for this work. Use `open`. (A project that already runs its own launcher on ports OUTSIDE the ranges may keep it; see "Other browsers" below.)
 2. **Claim before you touch.** One role holds a number at a time. `open` and `claim` refuse a number another role holds, and say who holds it and since when.
 3. **Someone else's number: message that role first** (cowork: look the role up, then send). Only after that, and only if you must, use `claim <port> --role <you> --take-over "<why>"`. It is logged, and you then own every tab in that browser.
 4. **Open your own tab and close only your own tab.** Never close the browser or its first tab. Never close a tab labelled with another role.
