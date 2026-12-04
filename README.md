@@ -844,8 +844,8 @@ PowerShell 安裝說明裝好。
 代理要用瀏覽器時（Playwright、Chrome、要擁有者登入或通過真人驗證的頁面），一律用
 `skills/browser/tools/browser.cjs` 開「有編號」的 Chrome，不自己開、也不讓 Playwright 開：
 
-- **M（真人互動）**：看得到的視窗，profile 永久保留，**一個編號就是一個帳號**。代理用完 `release` 時先把分頁標成
-  `閒置`，再透過它自己的 DevTools 連線關掉；登入資料留在 profile（0.84.5，擁有者裁定，取代原本「工具不關 M」）。只有持有者能關。
+- **M（真人互動）**：看得到的視窗，profile 永久保留，**一個編號就是一個帳號**。代理用完 `release` 只把分頁標成 `閒置`，
+  瀏覽器留著、保持登入，等下一個持有者；**工具不關 M 瀏覽器**（0.84.5 曾改成用完就關，擁有者當天撤回，0.84.7）。
 - **A（全自動）**：無頭，profile 每次全新、放在呼叫者自己的暫存資料夾；用完 `release` 會關掉。
 - **登記**：一個編號同時只屬於一個角色；別人的編號要先傳訊息，真的必要才 `--take-over`（會留紀錄）。
 - **分頁標籤**：`[M9401-2 GA3] 標題`、`[A9455-1 閒置] 標題`，從第一個分頁開始就標好；`GA3` 是專案兩字母縮寫加編號的角色代號（0.84.6）。
@@ -2764,8 +2764,8 @@ NUMBERED Chrome with `skills/browser/tools/browser.cjs`. It never launches one i
 launch one:
 
 - **M (human-interactive)**: a visible window with a profile kept for ever. **A number is an account.** On `release`
-  the tabs are labelled `閒置`, then the browser closes through its own DevTools connection; the sign-ins stay in the
-  profile (0.84.5, owner ruling, replacing "the tool never closes an M browser"). Only its holder can close it.
+  the tabs are labelled `閒置` and the browser stays open and signed in for its next holder. **The tool never closes an
+  M browser** (0.84.5 closed it on release; the owner reverted that the same day, 0.84.7).
 - **A (automatic)**: headless, with a fresh profile in the caller's own scratch folder. `release` closes it.
 - **Claims**: one role holds a number at a time. Message the holder first. `--take-over` is the logged last resort.
 - **Tab labels**: `[M9401-2 GA3] title`, `[A9455-1 閒置] title`, from the first tab on; `GA3` is the project's 2-letter abbreviation plus the role's number (0.84.6).

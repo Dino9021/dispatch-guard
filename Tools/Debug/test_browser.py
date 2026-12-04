@@ -325,27 +325,26 @@ def main():
             assert os.path.isdir(prof), "the tool deleted the profile - it must never delete"
             ok("test_release_a_ready_only_after_exit (and nothing deleted)")
 
-            # --- an M browser: a number is never picked; release labels 閒置, then closes it through its own
-            # DevTools connection, keeping the entry, its note and its profile (0.84.5, ADR 20261204-122437)
+            # --- an M browser: a number is never picked; release labels 閒置 and the browser STAYS OPEN for its next
+            # holder - never closed by the tool (ADR O8; 0.84.5 closed it, the owner reverted that, 0.84.7)
             refused(tool("open", "--kind", "M", "--role", "G1"), "must name --port")
             r = tool("open", "--kind", "M", "--role", "G1", "--port", 9380, "--note", "test-account")
             assert r.returncode == 0 and "opened M9380 (test-account)" in r.stdout, (r.stdout, r.stderr)
             mprof = registry()["9380"]["profile"]
             assert os.path.normcase(mprof) == os.path.normcase(os.path.join(sdir, "browsers", "profiles", "9380")), mprof
             assert "[M9380-1 RE3]" in titles(9380), titles(9380)
-            refused(tool("close", 9380, "--role", "G2"), "held by G1")
+            refused(tool("close", 9380, "--role", "G1"), "never closes an M browser")
+            refused(tool("release", 9380, "--role", "G2"), "held by G1")
             r = tool("release", 9380, "--role", "G1")
-            assert r.returncode == 0, (r.stdout, r.stderr)
-            assert "[M9380-1 閒置]" in r.stdout and "closed M9380" in r.stdout, r.stdout
+            assert r.returncode == 0 and "stays open" in r.stdout, (r.stdout, r.stderr)
             e = registry()["9380"]
-            assert e["state"] == "closed" and e["role"] is None and e["note"] == "test-account", e
-            assert not listening(9380) and os.path.isdir(mprof), "M not closed, or its profile was touched"
-            r = tool("open", "--kind", "M", "--role", "G2", "--note", "test-account")
-            assert r.returncode == 0 and "opened M9380 (test-account)" in r.stdout, (r.stdout, r.stderr)
-            assert registry()["9380"]["profile"] == mprof, "the reopened M got another profile"
-            r = tool("release", 9380, "--role", "G2")
-            assert r.returncode == 0 and registry()["9380"]["state"] == "closed", (r.stdout, registry()["9380"])
-            ok("test_release_m_labels_idle_then_closes (+ note and profile kept, reopened by note, M number named)")
+            assert e["state"] == "open" and e["role"] is None and listening(9380), e
+            assert all(" 閒置]" in t and t.count("[M9380-") == 1 for t in titles(9380) if t.startswith("[M9380-")), \
+                titles(9380)
+            refused(tool("open", "--kind", "M", "--role", "G2", "--note", "test-account"), "claim")
+            r = tool("claim", 9380, "--role", "G2")
+            assert r.returncode == 0 and "claimed M9380" in r.stdout, (r.stdout, r.stderr)
+            ok("test_release_m_labels_idle_not_closed (+ M number named, not picked; close of M refused)")
 
             # --- the 0.81.0 keeper stops when its port enters the ranges
             outside = subprocess.Popen([chrome, "--headless=new", "--remote-debugging-port=9379",

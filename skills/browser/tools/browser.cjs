@@ -7,12 +7,11 @@
 //   node browser.cjs label   <port> --role <role> [--url-part <text>]
 //   node browser.cjs run     <port> --role <role> <script> [args...]
 //   node browser.cjs release <port> --role <role>
-//   node browser.cjs close   <port> --role <role>          (what release does; an M only by its holder)
+//   node browser.cjs close   <port> --role <role>          (A only - an M browser stays open)
 //   node browser.cjs list | doctor | unlock
 //
-// ⛔ This tool never kills a process and never deletes a file or folder (ADR D9). It closes a browser only through that
-// browser's own DevTools connection, on release: an M browser's tabs become 閒置 first, and its profile stays (0.84.5,
-// ADR Memory/tasks/20261204-122437-browser-m-close-on-release, overturning O8).
+// ⛔ This tool never kills a process, never deletes a file or folder, and never closes an M browser (ADR O8, D9; 0.84.5
+// closed M browsers on release, and the owner reverted that the same day - 0.84.7). An A browser closes on release.
 // Every agent-driven tab carries "[<M|A><port>-<n> <role or 閒置>] ". The 0.81.0 tool (skills/cowork/tools/
 // browser_tabs.cjs) keeps every port OUTSIDE the ranges; the two refuse each other's ports, because two different
 // title observers on one page hang the whole browser (measured, ADR F7).
@@ -703,46 +702,33 @@ async function cmdLabel(port, a) {
   for (const l of out) console.log(l);
 }
 
-// Close the browser on `e.port` for `role` (0.84.5; ADR Memory/tasks/20261204-122437-browser-m-close-on-release).
-// Through its OWN DevTools connection (Browser.close) - never a kill. One locked write first: still the same browser,
-// still this holder (or unheld A) -> `closing`, holder cleared, so nobody can claim it mid-close and the keeper stops.
-// An M browser's tabs are labelled 閒置 before the close (owner: 「先標閒置然後關掉」); its entry, note and profile stay.
-async function closeBrowser(e, role) {
-  const M = e.kind === 'M';
+// Close an A browser for `role` - through its OWN DevTools connection (Browser.close), never a kill. One locked write
+// first: still the same browser, still this holder (or unheld) -> `closing`, holder cleared, so nobody can claim it
+// mid-close and the keeper stops. ⛔ An M browser is never closed by the tool: 0.84.5 closed it on release, and the
+// owner reverted that the same day (「改成用完不要關閉吧! 留著，沒用到的改成閒置，不要開開關關的」).
+async function closeA(e, role) {
   update((g) => {
     const x = g.entries[String(e.port)];
     if (!x || x.state !== 'open' || x.ws !== e.ws || (x.role && x.role !== role)) refuse('number ' + e.port + ' changed meanwhile; try again.');
     Object.assign(x, { state: 'closing', role: null, who: null, session: null, since: now() });
   });
-  const idle = async () => { for (const l of await relabel(Object.assign({}, e, { role: null }), () => IDLE)) console.log(l); };
-  if (M) { try { await idle(); } catch { /* labels are best effort; the close is what matters */ } }
   try { await cdp(e.ws, 'Browser.close'); } catch { /* the socket drops as it closes */ }
   const deadline = now() + CLOSE_WAIT_MS;
   const mine = (x) => x && x.state === 'closing' && x.ws === e.ws;
   for (;;) {
     const gone = !(await browserWs(e.port)) && !profileHeld(e.profile, safeProcs());
     if (gone) {
-      update((g) => {
-        const x = g.entries[String(e.port)];
-        if (!mine(x)) return;
-        if (M) Object.assign(x, { state: 'closed', ws: null, since: now() });
-        else delete g.entries[String(e.port)];
-      });
-      if (M) console.log('closed M' + e.port + ': its tabs were ' + IDLE + '; the sign-ins stay in its profile.');
-      else { console.log('closed A' + e.port + '.'); console.log('profile ready for cleanup: ' + e.profile); }
+      update((g) => { if (mine(g.entries[String(e.port)])) delete g.entries[String(e.port)]; });
+      console.log('closed A' + e.port + '.');
+      console.log('profile ready for cleanup: ' + e.profile);
       return;
     }
     if (now() > deadline) break;
     await sleep(500);
   }
   update((g) => { const x = g.entries[String(e.port)]; if (mine(x)) Object.assign(x, { state: 'hung', since: now(), why: 'did not close within 10 s' }); });
-  if (M) {
-    try { await idle(); } catch { /* best effort */ }
-    console.log('M' + e.port + ' did not close within 10 s; it is marked hung and its tabs are ' + IDLE + '. The owner closes it.');
-  } else {
-    console.log('A' + e.port + ' did not close within 10 s; it is marked hung.');
-    console.log('profile STILL IN USE - do not clean until closed: ' + e.profile);
-  }
+  console.log('A' + e.port + ' did not close within 10 s; it is marked hung.');
+  console.log('profile STILL IN USE - do not clean until closed: ' + e.profile);
   process.exitCode = 3;
 }
 
@@ -750,16 +736,23 @@ async function cmdRelease(port, a) {
   const role = needRole(a);
   const e = await liveEntry(port, role);
   if (e.role !== role) refuse('number ' + e.port + ' is not held by ' + role + '.');
-  // ⭐ 0.84.5: both kinds close on release; an M browser first labels its tabs 閒置 (owner 2026-12-04, overturning O8).
-  return closeBrowser(e, role);
+  if (e.kind === 'A') return closeA(e, role);
+  // ⛔ An M browser stays open for its next holder (ADR O8, restored 0.84.7): its tabs become 閒置, nothing closes.
+  update((g) => {
+    const x = g.entries[String(e.port)];
+    if (!x || x.state !== 'open' || x.ws !== e.ws || x.role !== role) refuse('number ' + e.port + ' changed meanwhile; try again.');
+    Object.assign(x, { role: null, who: null, session: null, since: now() });
+  });
+  for (const l of await relabel(Object.assign({}, e, { role: null }), () => IDLE)) console.log(l);
+  console.log('released M' + e.port + ': every tab is ' + IDLE + '; the browser stays open for its next holder.');
 }
 
 async function cmdClose(port, a) {
   const role = needRole(a);
   const e = await liveEntry(port, role);
-  if (e.kind === 'M' && e.role !== role) refuse('an M browser is closed only by its holder; claim number ' + e.port + ' first.');
+  if (e.kind === 'M') refuse('the tool never closes an M browser; it stays open for its next holder. Use "release".');
   if (e.role && e.role !== role) refuse('number ' + e.port + ' is held by ' + e.role + '.');
-  return closeBrowser(e, role);
+  return closeA(e, role);
 }
 
 function nodeRoot() {

@@ -33,6 +33,12 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.84.7
+
+- **撤回 0.84.5：M 瀏覽器用完不關，分頁標成 `閒置` 留著。**擁有者 2026-12-04：「改成用完不要關閉吧! 留著，沒用到的改成閒置，不要開開關關的」。
+  `release` 只把分頁標成 `閒置`，瀏覽器保持開著、保持登入，等下一個持有者 `claim`；`close` 對 M 瀏覽器再度拒絕。保留 0.84.5 的鎖內檢查
+  （釋放前確認還是同一個瀏覽器、同一個持有者）。實測：M 瀏覽器即使被關掉再開，登入狀態也還在（9448，Google 帳戶頁直接進入）。
+
 ## 0.84.6
 
 - **分頁代號改成三個字元：專案兩字母縮寫加編號，兩個同字母開頭的專案也分得出來。**擁有者 2026-12-04：dispatch-guard 和 dev-workstation
@@ -3924,6 +3930,14 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.84.7
+
+- **0.84.5 reverted: an M browser is not closed after use; its tabs become `閒置` and it stays.** Owner 2026-12-04:
+  "don't close it after use; keep it, mark what is unused idle, no opening and closing". `release` only labels the tabs
+  `閒置`; the browser stays open and signed in for its next holder (`claim`). `close` of an M browser is refused again.
+  Kept from 0.84.5: the release re-checks the same browser and holder under the lock. Measured: even a closed and
+  reopened M browser stays signed in (9448, the Google account page opened with no sign-in).
 
 ## 0.84.6
 
