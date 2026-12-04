@@ -844,11 +844,11 @@ PowerShell 安裝說明裝好。
 代理要用瀏覽器時（Playwright、Chrome、要擁有者登入或通過真人驗證的頁面），一律用
 `skills/browser/tools/browser.cjs` 開「有編號」的 Chrome，不自己開、也不讓 Playwright 開：
 
-- **M（真人互動）**：看得到的視窗，profile 永久保留，**一個編號就是一個帳號**。代理用完只把分頁標成 `閒置`，
-  **工具和代理都不關它**，由擁有者自己關。
+- **M（真人互動）**：看得到的視窗，profile 永久保留，**一個編號就是一個帳號**。代理用完 `release` 時先把分頁標成
+  `閒置`，再透過它自己的 DevTools 連線關掉；登入資料留在 profile（0.84.5，擁有者裁定，取代原本「工具不關 M」）。只有持有者能關。
 - **A（全自動）**：無頭，profile 每次全新、放在呼叫者自己的暫存資料夾；用完 `release` 會關掉。
 - **登記**：一個編號同時只屬於一個角色；別人的編號要先傳訊息，真的必要才 `--take-over`（會留紀錄）。
-- **分頁標籤**：`[M9401-2 G1] 標題`、`[A9455-1 閒置] 標題`，從第一個分頁開始就標好。
+- **分頁標籤**：`[M9401-2 GA3] 標題`、`[A9455-1 閒置] 標題`，從第一個分頁開始就標好；`GA3` 是專案兩字母縮寫加編號的角色代號（0.84.6）。
 - **範圍**每台機器自己設（`~/.claude/dispatch-guard/config.json` 的 `browser_ports`，預設 M 9400-9449、A 9450-9499）。
 - ⛔ 工具**從不**強制結束程式、**從不**刪檔案或資料夾。
 - ⚠ 開著的 M 瀏覽器的 port 沒有密碼：同一台電腦上的任何程式都能操作它、讀到它的登入資料。擁有者已同意這個做法，
@@ -2763,11 +2763,12 @@ An agent that needs a browser (Playwright, Chrome, a page the owner must sign in
 NUMBERED Chrome with `skills/browser/tools/browser.cjs`. It never launches one itself, and never lets Playwright
 launch one:
 
-- **M (human-interactive)**: a visible window with a profile kept for ever. **A number is an account.** When an
-  agent is done, the tabs are labelled `閒置`. **Neither the tool nor an agent closes it**; the owner does.
+- **M (human-interactive)**: a visible window with a profile kept for ever. **A number is an account.** On `release`
+  the tabs are labelled `閒置`, then the browser closes through its own DevTools connection; the sign-ins stay in the
+  profile (0.84.5, owner ruling, replacing "the tool never closes an M browser"). Only its holder can close it.
 - **A (automatic)**: headless, with a fresh profile in the caller's own scratch folder. `release` closes it.
 - **Claims**: one role holds a number at a time. Message the holder first. `--take-over` is the logged last resort.
-- **Tab labels**: `[M9401-2 G1] title`, `[A9455-1 閒置] title`, from the first tab on.
+- **Tab labels**: `[M9401-2 GA3] title`, `[A9455-1 閒置] title`, from the first tab on; `GA3` is the project's 2-letter abbreviation plus the role's number (0.84.6).
 - **Ranges** are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json`, default M 9400-9449 and A 9450-9499.
 - ⛔ The tool **never** kills a process and **never** deletes a file or folder.
 - ⚠ An open M browser's port has no password. Any program on the machine can drive it and read its sign-ins. The

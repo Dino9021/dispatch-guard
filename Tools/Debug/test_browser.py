@@ -221,10 +221,12 @@ def main():
             assert os.path.isdir(prof) and os.path.dirname(prof) == scratch and \
                 os.path.basename(prof).startswith("chrome-a-9385-"), prof
             # about:blank has no title of its own: exactly ONE tag (0.84.0 put two there, measured live).
-            # ⭐ 0.84.3: tabs show a 2-character code (project letter + 1-9/A-Z), fixed per role; the test repository
-            # folder is "repo", so T1 is R1 (ADR Memory/tasks/20261204-114807-browser-tab-who-code).
-            assert "[A9385-1 R1]" in titles(9385), titles(9385)
-            assert json.load(open(reg_path, encoding="utf-8"))["codes"]["T1"]["who"] == "R1"
+            # ⭐ 0.84.6: tabs show a 3-character code (2-letter project abbreviation + 1-9/A-Z), fixed per project and
+            # role; the test repository folder is "repo", so its abbreviation is RE and T1 is RE1 (ADR
+            # Memory/tasks/20261204-114807-browser-tab-who-code, Amendment 1).
+            assert "[A9385-1 RE1]" in titles(9385), titles(9385)
+            assert [c["who"] for c in json.load(open(reg_path, encoding="utf-8"))["codes"].values()
+                    if c.get("role") == "T1"] == ["RE1"]
             assert not any(t.count("[A9385-") > 1 for t in titles(9385)), "a tab carries two tags: %r" % titles(9385)
             ok("test_open_a_fresh_profile_exclusive (+ first tab labelled at launch)")
             good = json.loads(tool("_listener", 9385, prof).stdout)
@@ -232,7 +234,7 @@ def main():
             assert good["ok"] is True and bad["ok"] is False, (good, bad)
             ok("test_listener_check_profile_and_loopback (A5 measured: the listener holds the profile)")
             get(9385, "/json/new?" + web + "one.html", "PUT")
-            wait(lambda: any(t == "[A9385-2 R1] One" for t in titles(9385)), 10, "the keeper to label a new tab")
+            wait(lambda: any(t == "[A9385-2 RE1] One" for t in titles(9385)), 10, "the keeper to label a new tab")
             ok("keeper labels a new tab with the holder's role")
             r = tabs("keep", 9385, timeout=20)
             assert r.returncode == 2 and "REFUSED" in r.stderr, (r.stdout, r.stderr)
@@ -266,24 +268,30 @@ def main():
             assert r.returncode == 0 and "took over" in r.stdout, (r.stdout, r.stderr)
             log = open(os.path.join(sdir, "browsers", "take-over.log"), encoding="utf-8").read()
             assert '"from": "T1"' in log.replace('":"', '": "') or '"from":"T1"' in log, log
-            assert all(" R2]" in t for t in titles(9385) if t.startswith("[A9385-")), titles(9385)
+            assert all(" RE2]" in t for t in titles(9385) if t.startswith("[A9385-")), titles(9385)
             lst = tool("list").stdout
-            assert "R2 = T2" in lst, lst
-            # the code sequence and recycling, in-process: 1-9 then A-Z; a role keeps its code; with all 35 assigned the
-            # least recently used code of a role holding NO browser is recycled, never one in use (ADR D2)
+            assert "RE2 = T2" in lst, lst
+            # the abbreviation rule and the code sequence, in-process (ADR Amendment 1 E2-E4): initials of two words, the
+            # first two letters of one word; a collision keeps the first letter and walks the later letters; codes run
+            # 1-9 then A-Z per project; a role keeps its code; past 35 the LRU code not on a browser is recycled
             js = (
                 "const b=require(process.argv[1]);const C='123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';"
-                "const g={entries:{9:{role:'X1'}},codes:{}};"
-                "for(let i=0;i<35;i++)g.codes['X'+(i+1)]={who:'R'+C[i],at:1000+i};"
-                "const fresh={entries:{},codes:{}};const seq=[];for(let i=0;i<11;i++)seq.push(b.assignWho(fresh,'Y'+i));"
-                "console.log(JSON.stringify({letter:b.projectLetter(),seq:seq.join(','),again:b.assignWho(fresh,'Y0'),"
-                "recycled:b.assignWho(g,'NEW')}));")
-            r = subprocess.run([node, "-e", js, TOOL], capture_output=True,
-                               text=True, cwd=repo)
+                "const ab=(n)=>b.abbrCandidates(n)[0];const root=b.projectRoot();"
+                "const clash={entries:{},codes:{},projects:{[process.argv[2]]:'RE'}};"
+                "const fresh={entries:{},codes:{},projects:{}};const seq=[];for(let i=0;i<11;i++)seq.push(b.assignWho(fresh,'Y'+i));"
+                "const g={entries:{9:{role:'X1',who:'RE1'}},codes:{},projects:{[root]:'RE'}};"
+                "for(let i=0;i<35;i++)g.codes[root+'|X'+(i+1)]={who:'RE'+C[i],at:1000+i,role:'X'+(i+1)};"
+                "console.log(JSON.stringify({dg:ab('dispatch-guard'),dw:ab('dev-workstation'),cc:ab('DevWorkstation'),"
+                "ga:ab('Game'),pt:ab('PTCG-1'),xx:ab('123'),clash:b.projectAbbr(clash,root),"
+                "seq:seq.join(','),again:b.assignWho(fresh,'Y0'),recycled:b.assignWho(g,'NEW')}));")
+            r = subprocess.run([node, "-e", js, TOOL, sdir], capture_output=True, text=True, cwd=repo)
             got = json.loads(r.stdout or "{}")
-            assert got.get("letter") == "R" and got.get("seq") == "R1,R2,R3,R4,R5,R6,R7,R8,R9,RA,RB", (r.stdout, r.stderr)
-            assert got.get("again") == "R1" and got.get("recycled") == "R2", got
-            ok("test_who_code_sequence_and_recycling")
+            assert (got.get("dg"), got.get("dw"), got.get("cc"), got.get("ga"), got.get("pt"), got.get("xx")) == \
+                ("DG", "DW", "DW", "GA", "PT", "XX"), (r.stdout, r.stderr)
+            assert got.get("clash") == "RP", "a taken RE did not move on to RP: %r" % got
+            assert got.get("seq") == "RE1,RE2,RE3,RE4,RE5,RE6,RE7,RE8,RE9,REA,REB", got
+            assert got.get("again") == "RE1" and got.get("recycled") == "RE2", got
+            ok("test_who_code_sequence_and_recycling (+ project abbreviation and collision)")
             ok("take-over is logged and the taker owns every tab")
 
             # --- lock: never broken automatically
@@ -317,24 +325,27 @@ def main():
             assert os.path.isdir(prof), "the tool deleted the profile - it must never delete"
             ok("test_release_a_ready_only_after_exit (and nothing deleted)")
 
-            # --- an M browser: a number is never picked; never closed by the tool
+            # --- an M browser: a number is never picked; release labels 閒置, then closes it through its own
+            # DevTools connection, keeping the entry, its note and its profile (0.84.5, ADR 20261204-122437)
             refused(tool("open", "--kind", "M", "--role", "G1"), "must name --port")
             r = tool("open", "--kind", "M", "--role", "G1", "--port", 9380, "--note", "test-account")
             assert r.returncode == 0 and "opened M9380 (test-account)" in r.stdout, (r.stdout, r.stderr)
-            assert os.path.normcase(registry()["9380"]["profile"]) == os.path.normcase(
-                os.path.join(sdir, "browsers", "profiles", "9380")), registry()["9380"]
-            assert "[M9380-1 R3]" in titles(9380), titles(9380)
-            refused(tool("close", 9380, "--role", "G1"), "never closes an M browser")
+            mprof = registry()["9380"]["profile"]
+            assert os.path.normcase(mprof) == os.path.normcase(os.path.join(sdir, "browsers", "profiles", "9380")), mprof
+            assert "[M9380-1 RE3]" in titles(9380), titles(9380)
+            refused(tool("close", 9380, "--role", "G2"), "held by G1")
             r = tool("release", 9380, "--role", "G1")
             assert r.returncode == 0, (r.stdout, r.stderr)
+            assert "[M9380-1 閒置]" in r.stdout and "closed M9380" in r.stdout, r.stdout
             e = registry()["9380"]
-            assert e["state"] == "open" and e["role"] is None and listening(9380), e
-            assert all(" 閒置]" in t and t.count("[M9380-") == 1 for t in titles(9380) if t.startswith("[M9380-")), \
-                titles(9380)
-            refused(tool("open", "--kind", "M", "--role", "G2", "--note", "test-account"), "claim")
-            r = tool("claim", 9380, "--role", "G2")
-            assert r.returncode == 0 and "claimed M9380" in r.stdout, (r.stdout, r.stderr)
-            ok("test_release_m_labels_idle_not_closed (+ M number named, not picked)")
+            assert e["state"] == "closed" and e["role"] is None and e["note"] == "test-account", e
+            assert not listening(9380) and os.path.isdir(mprof), "M not closed, or its profile was touched"
+            r = tool("open", "--kind", "M", "--role", "G2", "--note", "test-account")
+            assert r.returncode == 0 and "opened M9380 (test-account)" in r.stdout, (r.stdout, r.stderr)
+            assert registry()["9380"]["profile"] == mprof, "the reopened M got another profile"
+            r = tool("release", 9380, "--role", "G2")
+            assert r.returncode == 0 and registry()["9380"]["state"] == "closed", (r.stdout, registry()["9380"])
+            ok("test_release_m_labels_idle_then_closes (+ note and profile kept, reopened by note, M number named)")
 
             # --- the 0.81.0 keeper stops when its port enters the ranges
             outside = subprocess.Popen([chrome, "--headless=new", "--remote-debugging-port=9379",

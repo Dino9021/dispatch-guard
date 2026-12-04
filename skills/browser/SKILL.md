@@ -17,7 +17,7 @@ Design and the owner's decisions: `Memory/tasks/20261204-083500-browser-standard
 | Window | visible, maximized | headless (`--show` to see it) |
 | Profile | kept for ever, one per number: the number IS the account | fresh each time, in YOUR scratch folder |
 | Default range | 9400-9449 | 9450-9499 |
-| Who closes it | **the owner, never the tool or an agent** | `release` closes it |
+| Who closes it | `release` closes it: tabs become `閒置` first; the profile and its sign-ins stay | `release` closes it |
 
 Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json`, e.g. `{"browser_ports": {"M": "9400-9449", "A": "9450-9499"}}`.
 
@@ -26,12 +26,13 @@ Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json
 1. **Never launch a browser yourself, and never let Playwright launch one.** No `chromium.launch()`, no `--remote-debugging-port` by hand, no Playwright MCP for this work. Use `open`. (A project that already runs its own launcher on ports OUTSIDE the ranges may keep it; see "Other browsers" below.)
 2. **Claim before you touch.** One role holds a number at a time. `open` and `claim` refuse a number another role holds, and say who holds it and since when.
 3. **Someone else's number: message that role first** (cowork: look the role up, then send). Only after that, and only if you must, use `claim <port> --role <you> --take-over "<why>"`. It is logged, and you then own every tab in that browser.
-4. **Open your own tab and close only your own tab.** Never close the browser or its first tab. Never close a tab labelled with another role.
+4. **Open your own tab and close only your own tab.** Never close a browser you do not hold, or its first tab. Never close a tab labelled with another role. Closing a browser you hold is `release`.
 5. **Release as soon as your browser work is done.**
-   - **M:** every tab becomes `閒置` and the window stays open. Do not prompt the owner about it; they close idle windows themselves.
+   - **M:** every tab becomes `閒置`, then the browser closes through its own DevTools connection (0.84.5, owner 2026-12-04: 「先標閒置然後關掉」). The entry, its note and its profile stay, so the next `open` of that number is still signed in. Only the holder can release or close it; anyone else is refused. A close that hangs leaves it `hung` with its tabs `閒置`; the owner closes it.
    - **A:** it closes.
 6. **An M number is an account.** Name it: `--port <n>` or `--note <account>`. The tool never picks an M number for you. When you open a new M slot, record the account in `--note`.
 7. **An A browser needs `--scratch <your scratch folder>`.** That is rule 8 of your prompt, or the SessionStart note. Its profile is created there fresh. After `release` prints `profile ready for cleanup: <path>`, delete that path with `scratch_clean.py`. If it prints `STILL IN USE`, do not clean it.
+8. **Never bring a browser window or tab to the front** (owner 2026-12-04: a window that jumps forward interrupts what they are typing). No `page.bringToFront()`, no CDP `Target.activateTarget` / `Page.bringToFront`, no `open -a` or `osascript ... activate` on Chrome. Work in the background; the owner switches to the window when they want it. Opening an M browser may come forward on macOS; the owner accepted that (it is when they sign in).
 
 ## Commands
 
@@ -77,15 +78,18 @@ const { chromium } = require('playwright-core');
 
 ## Tab names
 
-- `[M9401-2 G3] <page title>` means an M browser, number 9401, tab 2, used by the role whose code is G3.
+- `[M9401-2 GA3] <page title>` means an M browser, number 9401, tab 2, used by the role whose code is GA3.
 - `[A9455-1 閒置] <page title>` means an A browser, tab 1, idle.
-- **The "who" part is a 2-character code, never the full role (0.84.3)**, so a narrow tab still shows it (owner
-  2026-12-04): the first letter of the project (the repository the tool runs in), then 1-9 and A-Z. Each role keeps
-  its code for good; `open` and `claim` print it, and `list` shows `G3 = Game-G3`. Only when 35 roles share one
-  letter is the least recently used code of a role holding no browser recycled.
+- **The "who" part is a 3-character code, never the full role (0.84.3; 3 characters since 0.84.6)**, so a narrow tab
+  still shows it (owner 2026-12-04): the project's 2-letter abbreviation, then 1-9 and A-Z. The abbreviation is the
+  initials of the repository folder's first two words (`dispatch-guard` DG, `dev-workstation` DW) or the first two
+  letters of a one-word name (`Game` GA); when another project already has it, the first letter stays and the next
+  letters of the name are tried (DG taken -> DI, DS, ...). Each project keeps its abbreviation and each role its code;
+  `open` and `claim` print the code, and `list` shows `GA3 = Game-G3`. Only past 35 roles in one project is the least
+  recently used code not on a browser recycled.
 - The first tab is labelled at launch. A keeper labels every new tab with the holder's code (or `閒置`) and puts the label back after a navigation.
 - `chrome://` pages, such as a new tab page, cannot be labelled until they navigate to a web page.
-- **`閒置` means nobody is using it.** The holder of that browser may reuse or close an idle tab. The owner may close any idle tab or window. An M window with every tab `閒置` is unused: the owner closes it when they choose.
+- **`閒置` means nobody is using it.** The holder of that browser may reuse or close an idle tab. The owner may close any idle tab or window. An M window still open with every tab `閒置` is one whose close hung, or one the owner opened by hand: the owner closes it when they choose.
 
 ## Things to know
 
@@ -93,4 +97,5 @@ const { chromium } = require('playwright-core');
 - **Other browsers are not this tool's business.** A port outside the ranges is for `skills/cowork/tools/browser_tabs.cjs` (format `[<port>-<n> <role>]`). The two tools refuse each other's ports.
   - Never aim `browser_tabs.cjs` from a plugin OLDER than 0.84.0 at a port in the ranges. Two different label scripts on one page hang the whole browser.
 - **Hung.** A browser that does not answer, or does not close, is marked `hung` in `list`. The tool never kills anything. An A browser that is hung stays until its Chrome exits. A hung M browser is the owner's to close.
+- **macOS: closing the window does not quit Chrome.** It keeps running with no window, and `list` shows the M number `open` with `tabs 0`. The owner ends it with Cmd+Q, with that window in front; then `list` shows `closed`.
 - **Refusals are the rule working.** Read the message. It names the holder, the missing argument, or the command that fixes it.

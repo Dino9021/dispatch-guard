@@ -33,6 +33,30 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.84.6
+
+- **分頁代號改成三個字元：專案兩字母縮寫加編號，兩個同字母開頭的專案也分得出來。**擁有者 2026-12-04：dispatch-guard 和 dev-workstation
+  都是 D 開頭，分不出誰是誰；選了「B」（三個字元），重複時的規則交給 Mac 端設計。縮寫取 repo 資料夾前兩個單字的開頭（DG、DW），一個單字取前兩個字母
+  （Game → GA）；跟別的專案重複時，第一個字母不變、依序改用名稱裡後面的字母。每個專案的縮寫固定記在登記檔；代號按「專案＋角色」記，同一個角色在兩個
+  專案各有代號。舊的兩字元代號在下次開啟或認領時換新，認領時代號變了會把分頁全部重新標。ADR `Memory/tasks/20261204-114807-browser-tab-who-code/`（Amendment 1）。
+
+## 0.84.5
+
+- **M 瀏覽器用完就關：`release` 先把分頁標成 `閒置`，再關掉它。**擁有者 2026-12-04：「先標閒置然後關掉」，取代原本「工具絕不關 M 瀏覽器」
+  （O8）。關閉走那個瀏覽器自己的 DevTools 連線（`Browser.close`），跟 A 瀏覽器一樣，從不強制結束；登記、備註和 profile（登入資料）都保留，
+  下次開同一個編號還是登入狀態。只有持有者能釋放或關閉，其他角色會被拒絕。鎖內一次確認同一個瀏覽器、同一個持有者，避免關到剛被別人認領的。
+  關不掉時標成 `hung`、分頁維持 `閒置`，由擁有者關。ADR `Memory/tasks/20261204-122437-browser-m-close-on-release/`。
+
+## 0.84.4
+
+- **Mac 上的 M 瀏覽器改用 macOS 正規方式開啟，修好「找不到鑰匙圈」。**工具直接執行 Chrome 程式時，Chrome 連不上登入鑰匙圈，跳出
+  「Keychain Not Found」（Cancel／Reset To Defaults），同一個環境卻讀得到鑰匙圈。改用 `open -gna` 經由 LaunchServices 開啟後，擁有者
+  實測四次都沒有再跳，登入 google.com 也正常。沒有視窗的 Chrome（A 瀏覽器、測試裡的 M）照舊直接執行、用模擬鑰匙圈：它們即使經由 `open` 也連不上鑰匙圈。
+- **技能規則第 8 條：AI 絕不把瀏覽器視窗或分頁拉到前景**（擁有者 2026-12-04：會打斷正在輸入的文字）。開啟 M 瀏覽器時在 macOS 上仍會跳到
+  前面，擁有者接受（那是要登入的時候）。
+- **技能補充：macOS 上關掉視窗不會結束 Chrome**，要 ⌘Q。清單的時間標上 `UTC`。
+- macOS 這一半的實測結果寫在 browser ADR 的「macOS result」。
+
 ## 0.84.3
 
 - **瀏覽器分頁標題的「誰在用」改成兩個字元的代號。**擁有者 2026-12-04：分頁一窄，完整角色名稱顯示不完，反而看不出是誰在用。現在是專案的
@@ -3900,6 +3924,36 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.84.6
+
+- **The tab code is 3 characters: a 2-letter project abbreviation plus the number, so two projects with one initial
+  differ.** Owner 2026-12-04: dispatch-guard and dev-workstation both started with D; chose "B" (3 characters) and left
+  the collision rule to MAC. The abbreviation is the initials of the repository folder's first two words (DG, DW), or
+  the first two letters of one word (Game -> GA); when taken, the first letter stays and the later letters of the name
+  are tried. Abbreviations are fixed in the registry; codes are keyed by project + role. A 2-character code from
+  0.84.3-0.84.5 is replaced at the next open/claim, and a claim that changes a code relabels every tab. ADR
+  `Memory/tasks/20261204-114807-browser-tab-who-code/` (Amendment 1).
+
+## 0.84.5
+
+- **An M browser closes when its holder is done: `release` labels the tabs `閒置`, then closes it.** Owner 2026-12-04:
+  "label idle, then close", replacing "the tool never closes an M browser" (O8). The close goes through that browser's
+  own DevTools connection (`Browser.close`), as for A, never a kill; the entry, its note and its profile (sign-ins)
+  stay, so the next `open` of that number is still signed in. Only the holder can release or close it. One locked
+  write re-checks the browser and the holder first, so a browser claimed meanwhile is never closed. A close that hangs
+  leaves it `hung` with its tabs `閒置` for the owner. ADR `Memory/tasks/20261204-122437-browser-m-close-on-release/`.
+
+## 0.84.4
+
+- **macOS: an M browser is launched through LaunchServices, fixing "Keychain Not Found".** Spawned as the bare binary,
+  Chrome could not reach the login keychain ("Keychain Not Found", Cancel / Reset To Defaults) while the same shell
+  could. Launched with `open -gna`, four owner-observed runs raised no dialog, signing in to google.com included. Anything headless (an A browser,
+  the test's headless M) keeps the bare spawn with a mock keychain: headless Chrome cannot reach it even via `open`.
+- **Skill rule 8: agents never bring a browser window or tab to the front** (owner 2026-12-04: it interrupts typing).
+  Opening an M browser still comes forward on macOS; the owner accepted that (it is when they sign in).
+- **Skill note: on macOS closing the window does not quit Chrome** - Cmd+Q does. `list` marks its times `UTC`.
+- The macOS half's measurements are in the browser ADR, section "macOS result".
 
 ## 0.84.3
 

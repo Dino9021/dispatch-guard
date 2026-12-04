@@ -7,10 +7,12 @@
 //   node browser.cjs label   <port> --role <role> [--url-part <text>]
 //   node browser.cjs run     <port> --role <role> <script> [args...]
 //   node browser.cjs release <port> --role <role>
-//   node browser.cjs close   <port> --role <role>          (A only - the owner closes M windows)
+//   node browser.cjs close   <port> --role <role>          (what release does; an M only by its holder)
 //   node browser.cjs list | doctor | unlock
 //
-// ⛔ This tool never kills a process, never deletes a file or folder, and never closes an M browser (ADR O8, D9).
+// ⛔ This tool never kills a process and never deletes a file or folder (ADR D9). It closes a browser only through that
+// browser's own DevTools connection, on release: an M browser's tabs become 閒置 first, and its profile stays (0.84.5,
+// ADR Memory/tasks/20261204-122437-browser-m-close-on-release, overturning O8).
 // Every agent-driven tab carries "[<M|A><port>-<n> <role or 閒置>] ". The 0.81.0 tool (skills/cowork/tools/
 // browser_tabs.cjs) keeps every port OUTSIDE the ranges; the two refuse each other's ports, because two different
 // title observers on one page hang the whole browser (measured, ADR F7).
@@ -142,13 +144,15 @@ function update(fn) {
   }
 }
 
-// ---------------------------------------------------------------- who codes (0.84.3)
-// A tab shows a 2-character code, not the full role: narrow tabs cut a long name off (owner 2026-12-04). The code is
-// the project's first letter + 1-9 then A-Z, fixed per role in the registry's `codes` map, so an old tab never names
-// a stranger. ADR Memory/tasks/20261204-114807-browser-tab-who-code.
+// ---------------------------------------------------------------- who codes (0.84.3, 3 characters since 0.84.6)
+// A tab shows a short code, not the full role: narrow tabs cut a long name off (owner 2026-12-04). The code is the
+// project's 2-letter abbreviation + 1-9 then A-Z (DG1), fixed per project+role in the registry's `codes` map, so an
+// old tab never names a stranger; two projects with the same initial get different abbreviations (owner: 「B」).
+// ADR Memory/tasks/20261204-114807-browser-tab-who-code (Amendment 1).
 const CODE_CHARS = '123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-function projectLetter() {
+function projectRoot() {
   let d = process.cwd();
   for (;;) {
     if (fs.existsSync(path.join(d, '.git'))) break;
@@ -156,34 +160,63 @@ function projectLetter() {
     if (up === d) { d = process.cwd(); break; }
     d = up;
   }
-  const m = /[A-Za-z]/.exec(path.basename(d));
-  return m ? m[0].toUpperCase() : 'X';
+  let real = d;
+  try { real = fs.realpathSync.native(d); } catch { /* keep d */ }
+  return WIN ? real.toLowerCase() : real;
 }
 
-// Inside update() only: the role's code, assigning one under the lock when it has none (ADR D2).
+// The abbreviation candidates of a folder name, best first (ADR E2, E3).
+function abbrCandidates(name) {
+  const words = (name.match(/[A-Za-z]+/g) || []).flatMap((w) => w.split(/(?<=[a-z])(?=[A-Z])/)).map((w) => w.toUpperCase());
+  const letters = words.join('');
+  const first = letters[0] || 'X';
+  const out = [];
+  const add = (c) => { if (!out.includes(c)) out.push(c); };
+  add(words.length >= 2 ? words[0][0] + words[1][0] : (letters + 'XX').slice(0, 2));
+  for (const c of letters.slice(1)) add(first + c);
+  for (const c of LETTERS) add(first + c);
+  for (const a of LETTERS) for (const b of LETTERS) add(a + b);
+  return out;
+}
+
+// Inside update() only: this project's abbreviation, fixed in `projects`; a project whose folder is gone gives its up.
+function projectAbbr(g, root) {
+  g.projects = g.projects || {};
+  if (g.projects[root]) return g.projects[root];
+  for (const k of Object.keys(g.projects)) if (!fs.existsSync(k)) delete g.projects[k];
+  const taken = new Set(Object.values(g.projects));
+  const pick = abbrCandidates(path.basename(root)).find((c) => !taken.has(c));
+  if (!pick) refuse('every 2-letter project abbreviation is taken; see the registry.');
+  g.projects[root] = pick;
+  return pick;
+}
+
+// Inside update() only: the role's code in this project, assigning one under the lock when it has none (ADR E4, D2).
 function assignWho(g, role) {
   g.codes = g.codes || {};
-  const mine = g.codes[role];
-  if (mine) { mine.at = now(); return mine.who; }
-  const letter = projectLetter();
+  const root = projectRoot();
+  const prefix = projectAbbr(g, root);
+  const key = root + '|' + role;
+  const mine = g.codes[key];
+  if (mine && mine.who.startsWith(prefix) && mine.who.length === 3) { mine.at = now(); return mine.who; }
   const taken = new Set(Object.values(g.codes).map((c) => c.who));
   let pick = null;
-  for (const c of CODE_CHARS) if (!taken.has(letter + c)) { pick = letter + c; break; }
+  for (const c of CODE_CHARS) if (!taken.has(prefix + c)) { pick = prefix + c; break; }
   if (!pick) {
-    const busy = new Set(Object.values(g.entries).map((e) => e.role).filter(Boolean));
-    const old = Object.entries(g.codes).filter(([r, c]) => c.who[0] === letter && !busy.has(r))
+    const busy = new Set(Object.values(g.entries).map((e) => e.who).filter(Boolean));
+    const old = Object.entries(g.codes).filter(([, c]) => c.who.startsWith(prefix) && !busy.has(c.who))
       .sort((x, y) => x[1].at - y[1].at)[0];
-    if (!old) refuse('all 35 codes for ' + letter + ' belong to roles holding a browser; see "list".');
+    if (!old) refuse('all 35 codes for ' + prefix + ' belong to roles holding a browser; see "list".');
     delete g.codes[old[0]];
     pick = old[1].who;
   }
-  g.codes[role] = { who: pick, at: now() };
+  g.codes[key] = { who: pick, at: now(), role };
   return pick;
 }
 
 // The label a tab shows for `role`: its code, the role itself for an entry from before 0.84.3, or 閒置.
 const whoLabel = (reg, entry, role) => (!role || role === IDLE ? IDLE
-  : (entry && entry.role === role && entry.who) || (reg.codes && reg.codes[role] && reg.codes[role].who) || role);
+  : (entry && entry.role === role && entry.who) || role);
 
 // ---------------------------------------------------------------- processes (never used to kill)
 
@@ -592,9 +625,18 @@ async function cmdOpen(a) {
   const args = ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--no-first-run', '--no-default-browser-check']
     .concat(kind === 'M' ? M_FLAGS : [])
     .concat(headless ? ['--headless=new'] : [])
-    .concat(MAC && kind === 'A' ? ['--use-mock-keychain'] : [])
+    .concat(MAC && (kind === 'A' || headless) ? ['--use-mock-keychain'] : [])
     .concat(a.chromeArgs, ['about:blank']);
-  const child = spawn(chrome, args, { detached: true, stdio: 'ignore', windowsHide: headless });
+  // ⭐ macOS M: through LaunchServices (`open -gna <app> --args ...`), in the background (0.84.4). Spawned as the bare
+  // binary from an agent's shell, Chrome could not reach the login keychain: "Keychain Not Found - A keychain cannot be
+  // found to store Chrome" (Cancel / Reset To Defaults), while the same shell read the keychain fine; launched with
+  // `open` it raised no dialog (measured 2026-12-04, Chrome 158). `-g` keeps the window from stealing the owner's
+  // focus while they type (owner 2026-12-04). Anything headless (an A browser, the test's headless M) keeps the bare
+  // spawn with a MOCK keychain: a headless Chrome cannot reach the login keychain even through `open`, and raised the
+  // same dialog on the owner's screen during test_browser (measured 2026-12-04).
+  const app = MAC && kind === 'M' && !headless ? (/^(.*?\.app)\/Contents\/MacOS\//.exec(chrome) || [])[1] : null;
+  const child = app ? spawn('open', ['-gna', app, '--args'].concat(args), { detached: true, stdio: 'ignore' })
+    : spawn(chrome, args, { detached: true, stdio: 'ignore', windowsHide: headless });
   child.unref();
   let ws = null;
   for (let i = 0; i < 100 && !ws; i++) { await sleep(200); ws = await browserWs(port); }
@@ -635,6 +677,7 @@ async function cmdClaim(port, a) {
   const e = await liveEntry(port, role, { anyHolder: true });
   const take = e.role && e.role !== role;
   if (take && !a.takeOver) refuse('number ' + e.port + ' is held by ' + e.role + ' (session ' + (e.session || '?') + ') since ' + iso(e.since) + '. Message that role first; then "claim --take-over \\"<why>\\"" if you must.');
+  const prevWho = e.who;
   update((g) => {
     const x = g.entries[String(e.port)];
     if (!x || x.state !== 'open' || x.ws !== e.ws || (x.role && x.role !== role && !take)) refuse('number ' + e.port + ' changed meanwhile; try again.');
@@ -642,7 +685,8 @@ async function cmdClaim(port, a) {
     Object.assign(x, { role, who: assignWho(g, role), session: a.session || x.session, since: now() });
     e.who = x.who;
   });
-  if (take) await relabel(Object.assign({}, e, { role }), () => role); // the taker owns every tab (ADR D3), with its code
+  // the taker owns every tab (ADR D3); a holder whose code changed (a 2-character code from 0.84.3-0.84.5) relabels too
+  if (take || (prevWho && prevWho !== e.who)) await relabel(Object.assign({}, e, { role }), () => role);
   ensureKeeper(e.port);
   console.log((take ? 'took over ' : 'claimed ') + e.kind + e.port + ' for ' + role + ' (tabs show ' + e.who + '): ' + base(e.port));
 }
@@ -659,24 +703,46 @@ async function cmdLabel(port, a) {
   for (const l of out) console.log(l);
 }
 
-async function closeA(e) {
-  update((g) => { const x = g.entries[String(e.port)]; Object.assign(x, { state: 'closing', since: now() }); });
+// Close the browser on `e.port` for `role` (0.84.5; ADR Memory/tasks/20261204-122437-browser-m-close-on-release).
+// Through its OWN DevTools connection (Browser.close) - never a kill. One locked write first: still the same browser,
+// still this holder (or unheld A) -> `closing`, holder cleared, so nobody can claim it mid-close and the keeper stops.
+// An M browser's tabs are labelled 閒置 before the close (owner: 「先標閒置然後關掉」); its entry, note and profile stay.
+async function closeBrowser(e, role) {
+  const M = e.kind === 'M';
+  update((g) => {
+    const x = g.entries[String(e.port)];
+    if (!x || x.state !== 'open' || x.ws !== e.ws || (x.role && x.role !== role)) refuse('number ' + e.port + ' changed meanwhile; try again.');
+    Object.assign(x, { state: 'closing', role: null, who: null, session: null, since: now() });
+  });
+  const idle = async () => { for (const l of await relabel(Object.assign({}, e, { role: null }), () => IDLE)) console.log(l); };
+  if (M) { try { await idle(); } catch { /* labels are best effort; the close is what matters */ } }
   try { await cdp(e.ws, 'Browser.close'); } catch { /* the socket drops as it closes */ }
   const deadline = now() + CLOSE_WAIT_MS;
+  const mine = (x) => x && x.state === 'closing' && x.ws === e.ws;
   for (;;) {
     const gone = !(await browserWs(e.port)) && !profileHeld(e.profile, safeProcs());
     if (gone) {
-      update((g) => { delete g.entries[String(e.port)]; });
-      console.log('closed A' + e.port + '.');
-      console.log('profile ready for cleanup: ' + e.profile);
+      update((g) => {
+        const x = g.entries[String(e.port)];
+        if (!mine(x)) return;
+        if (M) Object.assign(x, { state: 'closed', ws: null, since: now() });
+        else delete g.entries[String(e.port)];
+      });
+      if (M) console.log('closed M' + e.port + ': its tabs were ' + IDLE + '; the sign-ins stay in its profile.');
+      else { console.log('closed A' + e.port + '.'); console.log('profile ready for cleanup: ' + e.profile); }
       return;
     }
     if (now() > deadline) break;
     await sleep(500);
   }
-  update((g) => { const x = g.entries[String(e.port)]; Object.assign(x, { state: 'hung', since: now(), why: 'did not close within 10 s' }); });
-  console.log('A' + e.port + ' did not close within 10 s; it is marked hung.');
-  console.log('profile STILL IN USE - do not clean until closed: ' + e.profile);
+  update((g) => { const x = g.entries[String(e.port)]; if (mine(x)) Object.assign(x, { state: 'hung', since: now(), why: 'did not close within 10 s' }); });
+  if (M) {
+    try { await idle(); } catch { /* best effort */ }
+    console.log('M' + e.port + ' did not close within 10 s; it is marked hung and its tabs are ' + IDLE + '. The owner closes it.');
+  } else {
+    console.log('A' + e.port + ' did not close within 10 s; it is marked hung.');
+    console.log('profile STILL IN USE - do not clean until closed: ' + e.profile);
+  }
   process.exitCode = 3;
 }
 
@@ -684,20 +750,16 @@ async function cmdRelease(port, a) {
   const role = needRole(a);
   const e = await liveEntry(port, role);
   if (e.role !== role) refuse('number ' + e.port + ' is not held by ' + role + '.');
-  if (e.kind === 'A') return closeA(e);
-  // ⛔ An M browser is never closed by the tool (ADR O8): tabs become 閒置 and the owner closes the window.
-  update((g) => { const x = g.entries[String(e.port)]; Object.assign(x, { role: null, who: null, session: null, since: now() }); });
-  const out = await relabel(Object.assign({}, e, { role: null }), () => IDLE);
-  for (const l of out) console.log(l);
-  console.log('released M' + e.port + ': every tab is ' + IDLE + '; the window stays open until the owner closes it.');
+  // ⭐ 0.84.5: both kinds close on release; an M browser first labels its tabs 閒置 (owner 2026-12-04, overturning O8).
+  return closeBrowser(e, role);
 }
 
 async function cmdClose(port, a) {
   const role = needRole(a);
   const e = await liveEntry(port, role);
-  if (e.kind === 'M') refuse('the tool never closes an M browser; the owner closes M windows. Use "release".');
+  if (e.kind === 'M' && e.role !== role) refuse('an M browser is closed only by its holder; claim number ' + e.port + ' first.');
   if (e.role && e.role !== role) refuse('number ' + e.port + ' is held by ' + e.role + '.');
-  return closeA(e);
+  return closeBrowser(e, role);
 }
 
 function nodeRoot() {
@@ -738,7 +800,7 @@ async function cmdList() {
     let tabs = '-';
     if (e.state === 'open') { try { tabs = String((await pages(e.port)).length); } catch { tabs = '?'; } }
     const age = Math.round((now() - e.since) / 60000);
-    console.log([e.kind + e.port, e.state, e.role ? whoLabel(reg, e, e.role) + ' = ' + e.role : IDLE, 'session ' + (e.session || '-'), 'since ' + iso(e.since) + ' (' + age + ' min)',
+    console.log([e.kind + e.port, e.state, e.role ? whoLabel(reg, e, e.role) + ' = ' + e.role : IDLE, 'session ' + (e.session || '-'), 'since ' + iso(e.since) + ' UTC (' + age + ' min)',
       'tabs ' + tabs, e.note ? 'note: ' + e.note : '', e.why ? 'why: ' + e.why : ''].filter(Boolean).join(' | '));
   }
 }
@@ -807,7 +869,7 @@ async function main(argv) {
   }
 }
 
-module.exports = { ownedByBrowserTool, ranges, assignWho, projectLetter };
+module.exports = { ownedByBrowserTool, ranges, assignWho, abbrCandidates, projectAbbr, projectRoot };
 
 if (require.main === module) {
   main(process.argv.slice(2)).catch((e) => {
