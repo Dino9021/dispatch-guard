@@ -1,0 +1,91 @@
+# 代理用的瀏覽器：有編號、有登記、有標籤（browser 正體中文對照）
+
+> ⚠ **這是給人讀的參考翻譯，不是 skill 本身。**
+> skill 只讀同目錄的 [SKILL.md](SKILL.md)，英文版才是唯一有效的依據。
+> 英文版更新後這份可能落後；兩邊不一致時以英文版為準。
+
+全部用同一支工具：`node <plugin>/skills/browser/tools/browser.cjs <指令>`
+（`<plugin>` 是這個外掛的資料夾；Bash 工具可以直接執行）。需要 Node 22 以上。
+設計與擁有者的決定：dispatch-guard repository 的 `Memory/tasks/20261204-083500-browser-standard/ADR.md`。
+
+## 兩種瀏覽器
+
+| | **M**：真人互動 | **A**：全自動 |
+|---|---|---|
+| 用途 | 擁有者要登入的頁面、真人驗證（CAPTCHA、MFA） | 代理自己能做完的事 |
+| 視窗 | 看得到，最大化 | 無頭（`--show` 才顯示） |
+| Profile | 永久保留，一個編號一份：編號就是帳號 | 每次全新，放在**你自己的**暫存資料夾 |
+| 預設範圍 | 9400-9449 | 9450-9499 |
+| 誰關 | **擁有者；工具和代理都不關** | `release` 會關 |
+
+範圍是每台機器自己設的：`~/.claude/dispatch-guard/config.json` 的 `browser_ports`，例如 `{"browser_ports": {"M": "9400-9449", "A": "9450-9499"}}`。
+
+## 規則
+
+1. **不要自己開瀏覽器，也不要讓 Playwright 開。** 不用 `chromium.launch()`，不手動加 `--remote-debugging-port`，這類工作也不用 Playwright MCP。一律用 `open`。
+2. **先登記再碰。** 一個編號同時只屬於一個角色。`open` 和 `claim` 遇到別的角色持有的編號會拒絕，並說出是誰、從什麼時候開始持有。
+3. **別人的編號：先傳訊息給那個角色**（cowork：先查角色，再送訊息）。之後真的必要，才用 `claim <port> --role <你> --take-over "<原因>"`。這會留紀錄，而且之後那個瀏覽器的每個分頁都歸你。
+4. **開自己的分頁，只關自己的分頁。** 絕不關整個瀏覽器或它的第一個分頁，絕不關標著別的角色的分頁。
+5. **瀏覽器的工作一做完就 `release`。**
+   - **M**：每個分頁變成 `閒置`，視窗留著。不用提示擁有者；閒置的視窗擁有者會自己關。
+   - **A**：會關掉。
+6. **M 的編號就是帳號。** 要指名：`--port <n>` 或 `--note <帳號>`，工具絕不替你挑 M 編號。開新的 M 編號時，用 `--note` 記下帳號。
+7. **A 瀏覽器需要 `--scratch <你的暫存資料夾>`**，也就是你的 prompt 第 8 條或 SessionStart 提示給的路徑。profile 會在那裡全新建立。`release` 印出 `profile ready for cleanup: <路徑>` 之後，用 `scratch_clean.py` 刪那個路徑；如果印的是 `STILL IN USE`，就不要清。
+
+## 指令
+
+```bash
+B="node <plugin>/skills/browser/tools/browser.cjs"
+$B list                                                      # 誰拿著什麼——先跑這個
+$B open --kind M --role G1 --port 9401 --note "owner@corp"  # M：指名編號（新帳號位）……
+$B open --kind M --role G1 --note "owner@corp"              # ……或指名帳號（既有的位）
+$B open --kind A --role G1 --scratch "<你的暫存資料夾>"      # A：最小的空編號
+$B claim 9401 --role G1                                      # 接上已開著、沒人持有的瀏覽器
+$B label 9401 --role G1 [--url-part example.com]             # 把閒置分頁（或符合的分頁）標成你的
+$B run 9401 --role G1 my-script.cjs [參數]                   # 操作它（見下）
+$B release 9401 --role G1
+$B close 9455 --role G1                                      # 只限 A
+$B doctor                                                    # Node、Chrome、playwright-core、port、警告
+$B unlock                                                    # 只有拒絕訊息叫你跑時才跑
+```
+
+## 操作：`run`
+
+`run` 先檢查你的登記，再執行你的腳本，並帶上這些環境變數：
+- `BROWSER_ENDPOINT`（`http://127.0.0.1:<port>`）；
+- `BROWSER_PORT`；
+- `BROWSER_ROLE`；
+- `BROWSER_NODE_ROOT`（全域 npm 根目錄）；
+- `NODE_PATH`。
+
+```js
+// my-script.cjs
+const { chromium } = require('playwright-core');
+(async () => {
+  const browser = await chromium.connectOverCDP(process.env.BROWSER_ENDPOINT);
+  const page = await browser.contexts()[0].newPage();   // 你自己的分頁
+  await page.goto('https://example.com');
+  // ……工作……
+  await page.close();                                    // 只關自己的分頁
+  await browser.close();                                 // 只是斷線，瀏覽器還在
+})();
+```
+
+- `.mjs` 腳本吃不到 `NODE_PATH`。請寫 `.cjs`，或用 `createRequire(process.env.BROWSER_NODE_ROOT + '/')('playwright-core')`。
+- `playwright-core` 是全域 npm 套件（`npm i -g playwright-core`），由 dev-workstation 安裝。沒裝時 `run` 會拒絕，並印出這行安裝指令。
+
+## 分頁名稱
+
+- `[M9401-2 G1] <網頁標題>` 代表 M 瀏覽器、編號 9401、第 2 個分頁、角色 G1 在用。
+- `[A9455-1 閒置] <網頁標題>` 代表 A 瀏覽器、第 1 個分頁、閒置。
+- 第一個分頁在啟動時就標好。之後有個看守程式會把每個新分頁標成持有者的角色（或 `閒置`），換頁後也會把標籤補回來。
+- `chrome://` 頁面（例如新分頁）要等它換到一般網頁才標得上。
+- **`閒置` 代表沒人在用。** 持有那個瀏覽器的人可以拿閒置分頁來用或關掉；擁有者可以關任何閒置的分頁或視窗。M 視窗的分頁全部是 `閒置`，就代表沒人在用，擁有者想關就關。
+
+## 要知道的事
+
+- **開著的 M 瀏覽器，它的 port 等於那裡所有已登入帳號的鑰匙。** 這台電腦上的任何程式（包括其他使用者的程式）都能操作它、讀到它的登入資料。有不只一個使用者登入時，`doctor` 和 `open --kind M` 會警告。擁有者已同意這個做法，前提是開發主機只有一個人用。
+- **其他瀏覽器不歸這支工具管。** 範圍外的 port 歸 `skills/cowork/tools/browser_tabs.cjs` 管（格式 `[<port>-<n> <角色>]`），兩支工具互相拒絕對方的 port。
+  - 絕不要用 0.84.0 **以前**的 `browser_tabs.cjs` 去標範圍內的 port：同一頁上兩種不同的標籤程式會讓整個瀏覽器卡死。
+- **hung（卡住）。** 沒回應或關不掉的瀏覽器，在 `list` 裡標成 `hung`。工具什麼都不會強制結束。卡住的 A 瀏覽器會留到它的 Chrome 自己結束；卡住的 M 瀏覽器由擁有者去關。
+- **被拒絕代表規則在運作。** 讀拒絕訊息：它會說是誰持有、缺了哪個參數，或該跑哪個指令。

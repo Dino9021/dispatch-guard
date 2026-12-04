@@ -331,6 +331,13 @@ install):
   `閒置`. One per browser - a second one exits by itself; it exits when the browser goes away. It never
   closes a tab or the browser. Mark your tabs `閒置` again (label with role `閒置`) or close them when done.
 
+⛔ **0.84.0: a browser you OPEN goes through the `browser` skill, not this tool.** `skills/browser/tools/browser.cjs`
+launches numbered M/A browsers from the machine's ranges (default 9400-9499) and labels them `[M9401-2 G1] `. The
+`browser` skill holds those rules. `browser_tabs.cjs` is for every port OUTSIDE those ranges, such as a browser a
+project launched itself. It refuses a port inside the ranges or in the browser registry, and a running `keep`
+stops when its port enters them. The two label formats must never meet on one page: two different observers hang
+the whole browser (ADR `Memory/tasks/20261204-083500-browser-standard/`, F7).
+
 **Otherwise:** the owner looks at five windows of tabs and cannot tell whom to talk to.
 
 ---

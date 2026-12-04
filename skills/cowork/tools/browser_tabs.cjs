@@ -30,6 +30,20 @@ const OBSERVER = (tag) => `(() => {
   return document.title;
 })()`;
 
+// 0.84.0: a port inside the `browser` skill's ranges, or in its registry, belongs to skills/browser/tools/browser.cjs.
+// That tool's observer differs from this one, and two different observers on one page hang the whole browser
+// (ADR Memory/tasks/20261204-083500-browser-standard, F7), so this tool refuses those ports - and keep re-checks
+// every pass, so a range edit stops a running keeper. When the check itself cannot run, it refuses (fail closed).
+function refusedPort(port) {
+  try {
+    return require('../../browser/tools/browser.cjs').ownedByBrowserTool(port)
+      ? 'port ' + port + ' belongs to the browser skill (its ranges or registry); use skills/browser/tools/browser.cjs'
+      : null;
+  } catch (e) {
+    return 'cannot check the browser skill ranges (' + e.message + ')';
+  }
+}
+
 const base = (port) => `http://127.0.0.1:${port}`;
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error(what + ' timed out')), ms))]);
 
@@ -77,6 +91,8 @@ async function keep(port) {
   const first = await browser();
   const last = new Map(); // target id -> tag
   for (;;) {
+    const no = refusedPort(port);
+    if (no) { console.log(no + ', exiting'); return; }
     let now;
     try { now = await browser(); } catch { console.log('browser gone, exiting'); return; }
     if (now !== first) { console.log('a different browser answers on this port, exiting'); return; }
@@ -103,6 +119,8 @@ async function keep(port) {
 }
 
 const [cmd, port, role, match] = process.argv.slice(2);
+const refused = port && (cmd === 'label' || cmd === 'keep') ? refusedPort(port) : null;
+if (refused) { console.error('browser_tabs: REFUSED - ' + refused + '.'); process.exit(2); }
 if (cmd === 'label' && port && role) label(port, role, match).then(() => process.exit(0), (e) => { console.error(e.message); process.exit(1); });
 else if (cmd === 'keep' && port) keep(port).then(() => process.exit(0), (e) => { console.error(e.message); process.exit(1); });
 else { console.error('usage: node browser_tabs.cjs label <port> <role> [url-part] | keep <port>'); process.exit(2); }

@@ -96,6 +96,8 @@ CHECKS = [
     ("watch folder", [os.path.join(DEBUG_DIR, "test_watch_folder.py")]),
     # 0.81.0: browser tab labels against a throwaway Chrome (ADR Memory/tasks/20261115-090000-browser-tab-labels).
     ("browser tabs", [os.path.join(DEBUG_DIR, "test_browser_tabs.py")]),
+    # 0.84.0: the browser skill tool against throwaway Chrome on test ports (ADR Memory/tasks/20261204-083500-browser-standard).
+    ("browser", [os.path.join(DEBUG_DIR, "test_browser.py")]),
     # ⚠ Runs the cleaner for real against a fixture install. It had no check, and on macOS it
     # missed the project files, the hook's fallback log and the 0.75 launchd jobs.
     ("cleaner", [os.path.join(DEBUG_DIR, "test_clean.py")]),

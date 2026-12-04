@@ -33,6 +33,20 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.84.0
+
+- **新功能：`browser` skill —— 代理用的瀏覽器有編號、有登記、有標籤。** 擁有者 2026-12-04 要求：代理要能用互動方式開瀏覽器
+  讓擁有者登入、通過真人驗證；不同代理約定好誰用哪個編號、不互搶；分頁名稱寫清楚 M（真人互動）或 A（全自動）、編號和
+  第幾個分頁。新工具 `skills/browser/tools/browser.cjs`（Node 22+，不需安裝套件；操作時用全域的 `playwright-core`）：
+  `open`、`claim`、`label`、`run`、`release`、`close`、`list`、`doctor`、`unlock`。範圍每台機器自己設
+  （`browser_ports`，預設 M 9400-9449、A 9450-9499）。工具從不強制結束程式、從不刪任何東西，也從不關 M 瀏覽器
+  （擁有者決定：用完標成 `閒置`，由擁有者自己關）。
+- **變更：`skills/cowork/tools/browser_tabs.cjs` 拒絕範圍內或已登記的 port**，執行中的 `keep` 在它的 port 被劃進範圍時會停下。
+  同一頁上兩種標籤程式會讓整個瀏覽器卡死（第一輪審查實測），所以兩支工具互相拒絕對方的 port。
+  ⚠ 0.84.0 以前的 `browser_tabs.cjs` 沒有這個拒絕：不要手動拿它去標範圍內的 port。
+- 設計（ADR）經三輪審查（Claude、Codex、Codex）都被退回，最後由擁有者裁決接受；每個修正都有對應的測試
+  （`Tools/Debug/test_browser.py`）。ADR：`Memory/tasks/20261204-083500-browser-standard/`。
+
 ## 0.83.2
 
 - **修正：session 開始時的提示把暫存路徑接錯位置。**0.83.0 組這段文字時，填入的值順序錯了：暫存路徑被接到「BEFORE any dispatch」後面，
@@ -3863,6 +3877,23 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.84.0
+
+- **New: the `browser` skill - numbered, claimed, labelled browsers for agents.** The owner asked on 2026-12-04 for
+  an interactive browser that agents open and the owner signs in to (human checks included); for agents to agree
+  who uses which number without grabbing each other's; and for tab names that say M (human-interactive) or A
+  (automatic), the number and the tab. New tool `skills/browser/tools/browser.cjs` (Node 22+, no package to install;
+  driving uses a global `playwright-core`): `open`, `claim`, `label`, `run`, `release`, `close`, `list`, `doctor`,
+  `unlock`. The ranges are per machine (`browser_ports`, default M 9400-9449, A 9450-9499). The tool never kills a
+  process, never deletes anything, and never closes an M browser: by the owner's decision it is labelled `閒置` when
+  done, and the owner closes it.
+- **Changed: `skills/cowork/tools/browser_tabs.cjs` refuses a port inside the ranges or in the registry**, and a
+  running `keep` stops when its port enters them. Two different label scripts on one page hang the whole browser
+  (measured in review round 1), so each tool refuses the other's ports. ⚠ A `browser_tabs.cjs` older than 0.84.0
+  has no such refusal: never aim it by hand at a port in the ranges.
+- The ADR was rejected in all three review rounds (Claude, Codex, Codex) and accepted by the owner's ruling; every
+  fix has a test (`Tools/Debug/test_browser.py`). ADR: `Memory/tasks/20261204-083500-browser-standard/`.
 
 ## 0.83.2
 

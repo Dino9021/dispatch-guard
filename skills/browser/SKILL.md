@@ -1,0 +1,92 @@
+---
+name: browser
+description: "How an agent opens, shares and drives a browser - Playwright, Chrome, a page the owner must sign in to, a human check, or any automated web work. Numbered browsers from a per-machine range, claimed by one role at a time, every tab named like [M9401-2 G1]. Use it BEFORE launching or attaching to any browser, before using Playwright, and whenever another session may be using a browser on this machine."
+---
+
+# Browsers for agents: numbered, claimed, labelled
+
+One tool does all of it: `node <plugin>/skills/browser/tools/browser.cjs <command>`
+(`<plugin>` is this plugin's folder; the Bash tool can run it as is). Node 22 or later.
+Design and the owner's decisions: `Memory/tasks/20261204-083500-browser-standard/ADR.md` in the dispatch-guard repository.
+
+## The two kinds
+
+| | **M** - human-interactive | **A** - automatic |
+|---|---|---|
+| For | pages the owner signs in to, human checks (CAPTCHA, MFA) | everything an agent can do alone |
+| Window | visible, maximized | headless (`--show` to see it) |
+| Profile | kept for ever, one per number: the number IS the account | fresh each time, in YOUR scratch folder |
+| Default range | 9400-9449 | 9450-9499 |
+| Who closes it | **the owner, never the tool or an agent** | `release` closes it |
+
+Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json`, e.g. `{"browser_ports": {"M": "9400-9449", "A": "9450-9499"}}`.
+
+## The rules
+
+1. **Never launch a browser yourself, and never let Playwright launch one.** No `chromium.launch()`, no `--remote-debugging-port` by hand, no Playwright MCP for this work. Use `open`.
+2. **Claim before you touch.** One role holds a number at a time. `open` and `claim` refuse a number another role holds, and say who holds it and since when.
+3. **Someone else's number: message that role first** (cowork: look the role up, then send). Only after that, and only if you must, use `claim <port> --role <you> --take-over "<why>"`. It is logged, and you then own every tab in that browser.
+4. **Open your own tab and close only your own tab.** Never close the browser or its first tab. Never close a tab labelled with another role.
+5. **Release as soon as your browser work is done.**
+   - **M:** every tab becomes `閒置` and the window stays open. Do not prompt the owner about it; they close idle windows themselves.
+   - **A:** it closes.
+6. **An M number is an account.** Name it: `--port <n>` or `--note <account>`. The tool never picks an M number for you. When you open a new M slot, record the account in `--note`.
+7. **An A browser needs `--scratch <your scratch folder>`.** That is rule 8 of your prompt, or the SessionStart note. Its profile is created there fresh. After `release` prints `profile ready for cleanup: <path>`, delete that path with `scratch_clean.py`. If it prints `STILL IN USE`, do not clean it.
+
+## Commands
+
+```bash
+B="node <plugin>/skills/browser/tools/browser.cjs"
+$B list                                                      # who holds what - run this first
+$B open --kind M --role G1 --port 9401 --note "owner@corp"  # M: name the number (new slot) ...
+$B open --kind M --role G1 --note "owner@corp"              # ... or the account (existing slot)
+$B open --kind A --role G1 --scratch "<your scratch dir>"    # A: the lowest free number
+$B claim 9401 --role G1                                      # attach to an open, unheld browser
+$B label 9401 --role G1 [--url-part example.com]             # take idle tabs (or matching ones) as yours
+$B run 9401 --role G1 my-script.cjs [args]                   # drive it (below)
+$B release 9401 --role G1
+$B close 9455 --role G1                                      # A only
+$B doctor                                                    # Node, Chrome, playwright-core, ports, warnings
+$B unlock                                                    # only when a refusal tells you to
+```
+
+## Driving: `run`
+
+`run` checks your claim, then runs your script with:
+- `BROWSER_ENDPOINT` (`http://127.0.0.1:<port>`);
+- `BROWSER_PORT`;
+- `BROWSER_ROLE`;
+- `BROWSER_NODE_ROOT` (the global npm root);
+- `NODE_PATH`.
+
+```js
+// my-script.cjs
+const { chromium } = require('playwright-core');
+(async () => {
+  const browser = await chromium.connectOverCDP(process.env.BROWSER_ENDPOINT);
+  const page = await browser.contexts()[0].newPage();   // your own tab
+  await page.goto('https://example.com');
+  // ... work ...
+  await page.close();                                    // only your own tab
+  await browser.close();                                 // disconnects; the browser stays
+})();
+```
+
+- An `.mjs` script cannot use `NODE_PATH`. Write `.cjs`, or use `createRequire(process.env.BROWSER_NODE_ROOT + '/')('playwright-core')`.
+- `playwright-core` is a global npm package (`npm i -g playwright-core`). dev-workstation installs it. `run` refuses with that command when it is missing.
+
+## Tab names
+
+- `[M9401-2 G1] <page title>` means an M browser, number 9401, tab 2, used by role G1.
+- `[A9455-1 閒置] <page title>` means an A browser, tab 1, idle.
+- The first tab is labelled at launch. A keeper labels every new tab with the holder's role (or `閒置`) and puts the label back after a navigation.
+- `chrome://` pages, such as a new tab page, cannot be labelled until they navigate to a web page.
+- **`閒置` means nobody is using it.** The holder of that browser may reuse or close an idle tab. The owner may close any idle tab or window. An M window with every tab `閒置` is unused: the owner closes it when they choose.
+
+## Things to know
+
+- **An open M browser's port is a key to every account signed in there.** Any program on this machine can drive it and read its sign-ins, other users' programs included. `doctor` and `open --kind M` warn when more than one user is logged on. The owner accepted this for single-user development hosts.
+- **Other browsers are not this tool's business.** A port outside the ranges is for `skills/cowork/tools/browser_tabs.cjs` (format `[<port>-<n> <role>]`). The two tools refuse each other's ports.
+  - Never aim `browser_tabs.cjs` from a plugin OLDER than 0.84.0 at a port in the ranges. Two different label scripts on one page hang the whole browser.
+- **Hung.** A browser that does not answer, or does not close, is marked `hung` in `list`. The tool never kills anything. An A browser that is hung stays until its Chrome exits. A hung M browser is the owner's to close.
+- **Refusals are the rule working.** Read the message. It names the holder, the missing argument, or the command that fixes it.
