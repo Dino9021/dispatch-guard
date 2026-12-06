@@ -5,3 +5,4 @@ Tools/PUBLISHING.md
 Tools/Debug/scratch/
 __pycache__/
 *.pyc
+codex_usage/

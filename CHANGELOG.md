@@ -33,6 +33,16 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.85.0
+
+- **多個 Codex 帳號：每次呼叫依它指定的帳號判斷額度。**用 `CODEX_HOME=<絕對路徑> codex ...` 指定帳號的呼叫，Codex 擋門改看那個帳號的額度，
+  每個帳號各自一份快取、各自查詢（查詢時把 `CODEX_HOME` 交給 `codex app-server`）。預設帳號額度用完時，指定別的帳號不再被擋。
+  `--codex-verdict --codex-home <資料夾>` 查指定帳號，輸出以 `Codex [<資料夾>]:` 開頭、JSON 帶 `home`。只認同一行前面的絕對路徑寫法；
+  其他寫法（先 `export`、`~`、相對路徑、變數、PowerShell、cmd）當作「看不出帳號」，不因額度擋。帳號資料夾不存在或未登入時，只判那個帳號無法使用，
+  建議改用別的帳號、不打擾擁有者；給擁有者的通知仍只來自預設帳號。同一個資料夾換了登入，舊的等待紀錄不再採用。紀錄檔不記帳號路徑。
+  只用一個帳號的人行為完全不變。外掛不寫死任何人、帳號或路徑，只有 Codex 自己的預設 `~/.codex`（擁有者要求）。
+  實測：三個帳號查到三組不同額度。ADR `Memory/tasks/20261205-151454-codex-gate-per-codex-home/`（兩輪審查，擁有者接受兩個殘留風險）。
+
 ## 0.84.7
 
 - **撤回 0.84.5：M 瀏覽器用完不關，分頁標成 `閒置` 留著。**擁有者 2026-12-04：「改成用完不要關閉吧! 留著，沒用到的改成閒置，不要開開關關的」。
@@ -3930,6 +3940,20 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.85.0
+
+- **Several Codex accounts: each call is judged by the account it selects.** A call written
+  `CODEX_HOME=<absolute dir> codex ...` is gated on that account's usage, with its own cache and its own probe
+  (`codex app-server` started with that CODEX_HOME). A WAIT on the default account no longer refuses calls that name
+  another account. `--codex-verdict --codex-home <dir>` reads that account; its line starts `Codex [<dir>]:` and the
+  JSON carries `home`. Only that inline absolute form counts; anything else (an earlier `export`, `~`, a relative path,
+  a variable, PowerShell, cmd) is "account unknown" and never refused on usage. A named home that is missing or not
+  logged in is UNAVAILABLE for that account only (use another account, do not ask the owner); owner notices still come
+  only from the default account. A re-login in a home invalidates its old WAIT. Logs never carry the path. Nothing
+  changes for a single account. Nothing names a person, account or path except Codex's default `~/.codex` (owner).
+  Measured: three homes, three different answers. ADR `Memory/tasks/20261205-151454-codex-gate-per-codex-home/`
+  (two review rounds; two residuals accepted by the owner).
 
 ## 0.84.7
 

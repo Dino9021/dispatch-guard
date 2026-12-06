@@ -33,7 +33,8 @@ RESET = "account/rateLimit" + "ResetCredit/consume"
 
 FAKE = r'''
 import json, os, sys, time
-mode = os.environ.get("FAKE_MODE") or open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode.txt")).read().strip()
+_hm = os.path.join(os.environ.get("CODEX_HOME", ""), "fake_mode.txt")   # 0.85.0: a per-home answer proves CODEX_HOME reached the probe
+mode = (open(_hm).read().strip() if os.environ.get("CODEX_HOME") and os.path.isfile(_hm) else None) or os.environ.get("FAKE_MODE") or open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode.txt")).read().strip()
 log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "methods.log")
 def out(o):
     sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
@@ -516,6 +517,82 @@ def case_reset_credit(gate, sdir, root):
     print("ok - reset credit: refused in shell and files, reads pass, on at GO, mutation")
 
 
+def case_codex_home(gate, sdir, root, fake_dir, fake):
+    """0.85.0: each Codex call is judged by the account its literal CODEX_HOME names (ADR 20261205-151454).
+
+    ⛔ Every home is a temporary folder: nothing names a person, account or user path (owner, D9)."""
+    import codex_usage as c
+    import shutil
+    write_cfg(sdir, path=fake)
+    clear_state(sdir)
+    shutil.rmtree(os.path.join(sdir, c.ACCT_DIR), ignore_errors=True)
+    set_mode(fake_dir, "go")                               # the default account answers GO
+    homes = {}
+    for name, mode in (("acctA", "wait"), ("acctB", "go")):
+        h = os.path.realpath(os.path.join(fake_dir, name))
+        os.makedirs(h, exist_ok=True)
+        with open(os.path.join(h, "fake_mode.txt"), "w") as f:
+            f.write(mode)
+        with open(os.path.join(h, "auth.json"), "w") as f:
+            f.write("{}")
+        homes[name] = h
+    A, B = homes["acctA"], homes["acctB"]
+    env = dict(os.environ, PYTHONUTF8="1")
+    cli = [sys.executable, repo_path("hooks", "usage.py"), "--codex-verdict", "--dir", sdir]
+    # the verdict per home: the probe saw each home (the fake answers from <home>/fake_mode.txt)
+    a = subprocess.run(cli + ["--json", "--codex-home", A], capture_output=True, text=True, env=env, timeout=60)
+    ja = json.loads(a.stdout)
+    assert a.returncode == 2 and ja["word"] == "WAIT" and ja["home"] == A and ja["notice"] is None, (a.stdout, a.stderr)
+    assert "login" not in ja, "a login fingerprint reached stdout"
+    t = subprocess.run(cli + ["--codex-home", A], capture_output=True, text=True, env=env, timeout=60)
+    assert t.stdout.startswith("Codex [%s]: WAIT" % A) and "TELL" not in t.stdout, t.stdout
+    b = subprocess.run(cli + ["--codex-home", B], capture_output=True, text=True, env=env, timeout=60)
+    assert b.returncode == 0 and b.stdout.startswith("Codex [%s]: GO" % B), b.stdout
+    d = subprocess.run(cli, capture_output=True, text=True, env=env, timeout=60)
+    assert d.returncode == 0 and d.stdout.startswith("Codex: GO"), "account A's WAIT leaked into the default: " + d.stdout
+    assert os.path.isfile(c.files_for(sdir, A)[0]) and c.files_for(sdir, A)[0] != os.path.join(sdir, c.CACHE)
+    # a bad --codex-home is a usage error, never silently the default
+    for bad in (["--codex-home"], ["--codex-home", "relative/dir"], ["--codex-home", "--json"]):
+        r = subprocess.run(cli + bad, capture_output=True, text=True, env=env, timeout=60)
+        assert r.returncode == c.USAGE_ERROR and "absolute" in r.stderr, (bad, r.returncode, r.stderr)
+    # a home that does not exist is UNAVAILABLE no-account, not the default
+    gone = os.path.join(fake_dir, "no-such-home")
+    r = subprocess.run(cli + ["--json", "--codex-home", gone], capture_output=True, text=True, env=env, timeout=60)
+    jr = json.loads(r.stdout)
+    assert jr["reason"] == "no-account" and "use another account" in jr["text"] and "do not ask the owner" in jr["text"], r.stdout
+    # the gate: A refuses (naming the --codex-home recheck), B allows, the default's WAIT does not refuse B
+    r = run_gate(gate, bash(root, "CODEX_HOME='%s' codex exec hi" % A))
+    assert decision(r) == "deny" and ("--codex-home '%s'" % A) in reason(r) and not r.get("systemMessage"), r
+    assert decision(run_gate(gate, bash(root, "CODEX_HOME='%s' codex exec hi" % B))) is None
+    put_cache(sdir, word="WAIT", until=time.time() + 3600)   # the DEFAULT account at WAIT
+    assert decision(run_gate(gate, bash(root, "CODEX_HOME='%s' codex exec hi" % B))) is None, "default WAIT refused B"
+    assert decision(run_gate(gate, bash(root, "codex exec hi"))) == "deny"
+    if not WIN:   # POSIX: the unquoted literal is the everyday form (a Windows X:\ loses its backslashes unquoted)
+        assert decision(run_gate(gate, bash(root, "CODEX_HOME=%s codex exec hi" % A))) == "deny"
+    # an account the text cannot establish is never refused on usage, and never judged as the default
+    for cmd in ("export CODEX_HOME=%s; codex exec hi" % A, "CODEX_HOME=~/x codex exec hi", "CODEX_HOME=$H codex exec hi"):
+        assert decision(run_gate(gate, bash(root, cmd))) is None, cmd
+    # the default spelled through a symlink IS the default account
+    os.makedirs(os.environ["CODEX_HOME"], exist_ok=True)
+    link = os.path.join(fake_dir, "default-link")
+    if not os.path.lexists(link) and hasattr(os, "symlink") and not WIN:
+        os.symlink(os.environ["CODEX_HOME"], link)
+        assert c.is_default(link) and decision(run_gate(gate, bash(root, "CODEX_HOME='%s' codex exec hi" % link))) == "deny"
+    # a re-login in the home (auth.json changed) makes A's old WAIT untrusted
+    assert c.read_cache(sdir, None, A)[0] is not None
+    with open(os.path.join(A, "auth.json"), "w") as f:
+        f.write('{"x": "a different login"}')
+    assert c.read_cache(sdir, None, A)[0] is None, "a WAIT outlived a re-login of its home"
+    # the guard log never carries the home path
+    logs = [os.path.join(root, ".claude", "dispatch_gate.log"), os.path.join(sdir, "dispatch_gate.log")]
+    text = "".join(open(f, encoding="utf-8", errors="replace").read() for f in logs if os.path.isfile(f))
+    assert A not in text and "CODEX_HOME=<path>" in text, "a CODEX_HOME path reached the log"
+    clear_state(sdir)
+    shutil.rmtree(os.path.join(sdir, c.ACCT_DIR), ignore_errors=True)
+    print("ok - CODEX_HOME: verdict and gate per home, default unaffected, unknown never refused, re-login, "
+          "usage errors, no path in the log")
+
+
 def case_cli(sdir, fake_dir, fake):
     """usage.py --codex-verdict: the text, the exit code, the owner line once."""
     clear_state(sdir)
@@ -659,6 +736,7 @@ def main():
         case_reset_credit(gate, sdir, root)
         case_end_to_end(sdir, root, fake_dir, fake)
         case_cli(sdir, fake_dir, fake)
+        case_codex_home(gate, sdir, root, fake_dir, fake)
         case_limits(gate, sdir, root, fake_dir, fake)
         case_image_limit(gate, sdir, root, fake_dir, fake)
     print("ok - codex usage: all cases passed")

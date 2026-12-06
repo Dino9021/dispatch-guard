@@ -1329,7 +1329,8 @@ def g_codex_gate(payload, ctx, segs):
         return None
     cfg = ctx.get("cfg") or {}
     enabled = _truthy(cfg.get("codex_gate"), GUARD_DEFAULTS["codex_gate"])
-    got = codex_usage.gate(ctx["sdir"], enabled=enabled)
+    # ⭐ 0.85.0: the command decides which account each call is judged by (ADR 20261205-151454 D6)
+    got = codex_usage.gate(ctx["sdir"], enabled=enabled, command=cmd, shell=_shell(payload))
     if not got:
         return None
     return _v(DENY, "codex_gate", got[0], got[1])
@@ -1459,6 +1460,11 @@ def _run(guards, ctx, label, call):
     return None
 
 
+def redact(cmd):
+    """The command as logged: a CODEX_HOME value is a user's path, so it never reaches a log (0.85.0, ADR D9)."""
+    return re.sub(r"(CODEX_HOME\s*=\s*)(\"[^\"]*\"|'[^']*'|\S+)", r"\1<path>", cmd, flags=re.I)
+
+
 def check(payload, ctx):
     """Run the command guards over a PreToolUse payload. Returns a verdict or None."""
     cmd = command_of(payload)
@@ -1466,10 +1472,10 @@ def check(payload, ctx):
         return None
     if not ctx.get("stamped"):
         # See point 2 in the module docstring: never mid-flight in a session already running.
-        ctx["log"]("CMD-ADVISORY(no-session-stamp) %s" % cmd[:60])
+        ctx["log"]("CMD-ADVISORY(no-session-stamp) %s" % redact(cmd)[:60])
         return None
     segs = [bare(s) for s in segments(cmd)]
-    return _run(GUARDS, ctx, cmd[:60], lambda fn: fn(payload, ctx, segs))
+    return _run(GUARDS, ctx, redact(cmd)[:60], lambda fn: fn(payload, ctx, segs))
 
 
 def check_file_tool(payload, ctx):

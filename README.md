@@ -1381,6 +1381,8 @@ bash ~/.claude/dispatch-guard/run.sh usage.py --codex-verdict          # 加 --j
 
 它直接問 Codex 伺服器（`codex app-server` 的 `account/rateLimits/read`，不呼叫模型），整台機器共用一份結果。
 離開碼：`0 GO`、`1 PACE`、`2 WAIT <時間>`、`3 UNAVAILABLE <原因>`、`4 OFF`。每個字該怎麼做，見 PROTOCOL.md 第 8 節。
+⭐ 多個 Codex 帳號（0.85.0）：用 `CODEX_HOME=<絕對路徑> codex ...` 指定帳號的呼叫，會依那個帳號的額度判斷；
+`--codex-verdict --codex-home <資料夾>` 查那個帳號（第一行以 `Codex [<資料夾>]:` 開頭）。細節見 PROTOCOL.md 第 8 節。
 
 ⛔ **第一行要以 `Codex:` 開頭才算數。** 0.76.0 以前的版本不認得這個參數，會改印 Claude 的用量結論，離開碼還重疊
 （兩邊的 0 都是 GO；舊版的 2 是 STOP，這裡是 WAIT）。其他輸出一律當成 `UNAVAILABLE not-installed`。
@@ -3335,6 +3337,9 @@ bash ~/.claude/dispatch-guard/run.sh usage.py --codex-verdict          # --json 
 It asks the Codex server itself (`codex app-server` → `account/rateLimits/read`, no model call), one
 answer shared by the whole machine. Exit codes: `0 GO`, `1 PACE`, `2 WAIT <time>`, `3 UNAVAILABLE
 <reason>`, `4 OFF`. What to do on each word is PROTOCOL.md section 8.
+⭐ Several Codex accounts (0.85.0): a call that selects one with `CODEX_HOME=<absolute dir> codex ...` is
+judged by that account; `--codex-verdict --codex-home <dir>` reads it (its line starts `Codex [<dir>]:`).
+Details in PROTOCOL.md section 8.
 
 ⛔ **Trust it only when the first line starts with `Codex:`.** A plugin older than 0.76.0 does not
 know the flag and prints the CLAUDE verdict, with overlapping exit codes (0 is GO in both; 2 is STOP

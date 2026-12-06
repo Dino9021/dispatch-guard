@@ -225,6 +225,20 @@ Before using the Codex CLI, ask once:
 It reads the Codex server (`codex app-server` → `account/rateLimits/read`, no model call), cached
 machine-wide in the state dir for 60 s (GO, PACE) or 5 min (WAIT, UNAVAILABLE).
 
+⭐ **Several Codex accounts (0.85.0).** A call that selects an account with an inline, absolute
+`CODEX_HOME=<dir> codex ...` is judged by THAT account: the gate reads that home's own cache, and
+
+    bash ~/.claude/dispatch-guard/run.sh usage.py --codex-verdict --codex-home <dir>   # --json too
+
+returns its verdict. The text starts `Codex [<dir>]:` and the JSON carries `"home"` - check it, an
+older plugin ignores the flag and answers for the default account. Only the inline absolute form
+counts: CODEX_HOME written any other way (an earlier `export`, `~`, a relative path, a variable,
+PowerShell `$env:`, `cmd` `set`) makes the call "account unknown", which is never refused on usage
+(OFF still refuses). A named home that is unusable - the directory does not exist, or it is not logged
+in - is `UNAVAILABLE no-account` / `not-logged-in` for that account only: use another account, do not
+ask the owner. Owner notices come only from the default account; OFF is global. A bad `--codex-home`
+(missing, relative) exits 64. No account, path or tool is built in except Codex's default `~/.codex`.
+
 ⛔ **Trust the answer only when its first line starts with `Codex:`** (with `--json`: the object
 has `word` and `notice` keys). A plugin older than 0.76.0 does not know the flag and prints the
 CLAUDE verdict instead, with overlapping exit codes (0 GO in both, 2 STOP there and WAIT here) —

@@ -36,6 +36,7 @@ Standard library only, like everything else here.
 
 import datetime
 import glob
+import hashlib
 import json
 import os
 import platform
@@ -54,6 +55,8 @@ LOCK = "codex.lock"
 SPAWN = "codex.spawn"
 NOTICE = "codex_notice.json"
 NOTICE_LOCK = "codex_notice.lock"
+ACCT_DIR = "codex_usage"   # 0.85.0: one record/lock/spawn mark per non-default Codex home (ADR 20261205-151454)
+UNKNOWN = "?"              # a call whose CODEX_HOME the gate cannot establish from the text (ADR D1b)
 
 EXIT = {"GO": 0, "PACE": 1, "WAIT": 2, "UNAVAILABLE": 3, "OFF": 4}
 
@@ -223,11 +226,16 @@ def _kill_tree(proc):
     return note
 
 
-def probe(path, deadline=PROBE_DEADLINE):
-    """("ok", result) | ("auth", message) | ("fail", reason), within `deadline` seconds."""
+def probe(path, deadline=PROBE_DEADLINE, home=None):
+    """("ok", result) | ("auth", message) | ("fail", reason), within `deadline` seconds.
+
+    `home`: measure THAT Codex home - the child gets an explicit environment copy with CODEX_HOME set
+    (0.85.0, ADR D5; measured: an empty home answers `auth`, the default `ok`)."""
     cmd = [sys.executable, path] if path.lower().endswith(".py") else [path]
     cmd.append("app-server")
     kw = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+    if home:
+        kw["env"] = dict(os.environ, CODEX_HOME=home)
     if os.name == "nt":
         kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     else:
@@ -394,10 +402,10 @@ def _find_rate_limits(obj, depth=0):
     return None
 
 
-def session_log_note(now):
+def session_log_note(now, home=None):
     """'(last session log: limit until <t>)' from Codex's newest rollout, or "" (ADR D5)."""
     try:
-        home = os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+        home = home or default_home()
         files = glob.glob(os.path.join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
         if not files:
             return ""
@@ -456,7 +464,7 @@ def image_limit(now, home=None):
     rollouts. WAIT until the newest refusal's resets_at, unless image_gen produced an image after
     it - only image_gen's own result counts: view_image outputs carry image data too."""
     try:
-        home = home or os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+        home = home or default_home()
         files = [f for f in glob.glob(os.path.join(home, "sessions", "*", "*", "*", "rollout-*.jsonl"))
                  if now - os.path.getmtime(f) < IMAGE_SCAN_AGE]
         files = sorted(files, key=os.path.getmtime)[-IMAGE_SCAN_FILES:]
@@ -481,14 +489,19 @@ def image_limit(now, home=None):
         return None
 
 
-def compute(sdir, now=None):
-    """Probe and classify. Always returns a record; never raises."""
+def compute(sdir, now=None, home=None):
+    """Probe and classify. Always returns a record; never raises. `home` None = the default account."""
     now = now or time.time()
     cfg = codex_config(sdir)
+    measured = home or default_home()
     rec = {"checked_at": now, "source": "server", "path": None, "reason": None,
-           "until": None, "detail": ""}
+           "until": None, "detail": "", "home": home_key(measured), "login": login_fingerprint(measured)}
     if is_off(cfg):
         rec.update(word="OFF", source="config")
+        return rec
+    if home and not os.path.isdir(home):
+        rec.update(word="UNAVAILABLE", reason="no-account", source="none",
+                   detail="the CODEX_HOME directory does not exist")
         return rec
     try:
         path = locate(cfg)
@@ -499,19 +512,19 @@ def compute(sdir, now=None):
         rec.update(word="UNAVAILABLE", reason="not-installed", source="none",
                    detail="not found via codex.path, PATH or the VS Code extension")
         return rec
-    status, data = probe(path)
+    status, data = probe(path, home=home)
     if status == "auth":
         rec.update(word="UNAVAILABLE", reason="not-logged-in", detail=data)
         return rec
     got = classify(data, cfg, now) if status == "ok" else None
     if got is None:
         why = data if status == "fail" else "unrecognised reply shape"
-        note = session_log_note(now)
+        note = session_log_note(now, home)
         rec.update(word="UNAVAILABLE", reason="probe-failed", source="none",
                    detail=(why + (" " + note if note else "")))
         return rec
     rec.update(got)
-    img = image_limit(now)
+    img = image_limit(now, home)
     if img:
         rec["limits"] = list(rec.get("limits") or []) + [img]
     return rec
@@ -519,12 +532,68 @@ def compute(sdir, now=None):
 
 # -------------------------------------------------------------------------- cache, refresh
 
-def read_cache(sdir, now=None):
-    """(record or None, fresh?)"""
+# ------------------------------------------------------------- which account (0.85.0, ADR D1-D3)
+
+def default_home():
+    """The account a call that names no CODEX_HOME uses: the hook's own CODEX_HOME, else ~/.codex."""
+    return os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+
+
+def home_key(home):
+    """The identity of a Codex home: its real absolute path (case-folded on Windows)."""
+    try:
+        real = os.path.realpath(os.path.abspath(home))
+    except (OSError, ValueError):
+        real = os.path.abspath(home)
+    return os.path.normcase(real)
+
+
+def is_default(home):
+    """True when `home` IS the default account's directory, however it is spelled (samefile, ADR D2)."""
+    if not home:
+        return True
+    d = default_home()
+    try:
+        if os.path.exists(home) and os.path.exists(d) and os.path.samefile(home, d):
+            return True
+    except OSError:
+        pass
+    return home_key(home) == home_key(d)
+
+
+def login_fingerprint(home):
+    """size:mtime_ns:inode of <home>/auth.json, or "none" - a record measured under another login is not
+    trusted (ADR D2). ⚠ It cannot see a re-login that keeps all three, nor one in the OS credential store
+    (residual R1, accepted by the owner)."""
+    try:
+        st = os.stat(os.path.join(home, "auth.json"))
+        return "%d:%d:%d" % (st.st_size, st.st_mtime_ns, st.st_ino)
+    except OSError:
+        return "none"
+
+
+def files_for(sdir, home):
+    """(record, lock, spawn mark) paths: today's files for the default account, hashed ones for any other."""
+    if is_default(home):
+        return os.path.join(sdir, CACHE), os.path.join(sdir, LOCK), os.path.join(sdir, SPAWN)
+    base = os.path.join(sdir, ACCT_DIR, hashlib.sha256(home_key(home).encode("utf-8")).hexdigest()[:16])
+    return base + ".json", base + ".lock", base + ".spawn"
+
+
+def read_cache(sdir, now=None, home=None):
+    """(record or None, fresh?) for the default account, or for `home`."""
     now = now or time.time()
-    rec = _read_json(os.path.join(sdir, CACHE))
+    path = files_for(sdir, home)[0]
+    rec = _read_json(path)
     if not isinstance(rec, dict) or rec.get("word") not in EXIT:
         return None, False
+    measured = home or default_home()
+    if "home" in rec:
+        # measured for another home, or under another login: not this account's answer (ADR D2)
+        if rec.get("home") != home_key(measured) or rec.get("login") != login_fingerprint(measured):
+            return None, False
+    elif not is_default(home):
+        return None, False                # a record from before 0.85.0 speaks only for the default account
     age = now - float(rec.get("checked_at") or 0)
     word = rec["word"]
     if word == "OFF":
@@ -535,35 +604,38 @@ def read_cache(sdir, now=None):
     return rec, 0 <= age < limit
 
 
-def refresh(sdir, now=None):
+def refresh(sdir, now=None, home=None):
     """Probe once under the single-flight lock and write the cache. None when another holds it."""
-    os.makedirs(sdir, exist_ok=True)
-    lock = os.path.join(sdir, LOCK)
+    cache, lock, _mark = files_for(sdir, home)
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
     if not _take_lock(lock, LOCK_STALE):
         return None
     try:
-        rec = compute(sdir, now)
-        _write_json(os.path.join(sdir, CACHE), rec)
-        try:
-            recover(sdir, rec)
-        except Exception:
-            pass
+        named = home if not is_default(home) else None
+        rec = compute(sdir, now, named)
+        _write_json(cache, rec)
+        if not named:                     # owner notices stay machine-wide, default account only (ADR D8)
+            try:
+                recover(sdir, rec)
+            except Exception:
+                pass
         return rec
     finally:
         _drop_lock(lock)
 
 
-def spawn_refresh(sdir, now=None):
-    """Start `usage.py --codex-refresh --dir <sdir>` detached; at most once per SPAWN_EVERY s."""
+def spawn_refresh(sdir, now=None, home=None):
+    """Start `usage.py --codex-refresh --dir <sdir> [--codex-home <dir>]` detached; at most once per
+    SPAWN_EVERY s per account."""
     now = now or time.time()
-    mark = os.path.join(sdir, SPAWN)
+    mark = files_for(sdir, home)[2]
     try:
         if now - os.path.getmtime(mark) < SPAWN_EVERY:
             return False
     except OSError:
         pass
     try:
-        os.makedirs(sdir, exist_ok=True)
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
         with open(mark, "w") as f:
             f.write(str(now))
     except OSError:
@@ -579,8 +651,9 @@ def spawn_refresh(sdir, now=None):
     else:
         kw["start_new_session"] = True
     try:
+        extra = [] if is_default(home) else ["--codex-home", home]
         subprocess.Popen([sys.executable, os.path.join(HERE, "usage.py"),
-                          "--codex-refresh", "--dir", sdir], **kw)
+                          "--codex-refresh", "--dir", sdir] + extra, **kw)
     except Exception:
         return False
     return True
@@ -678,9 +751,13 @@ def owner_line(rec):
 
 # ------------------------------------------------------------------------------ the verdict
 
-def action(rec):
-    """The action for the current word only - PROTOCOL.md 'Codex verdict' holds all of them."""
+def action(rec, named=False):
+    """The action for the current word only - PROTOCOL.md 'Codex verdict' holds all of them. `named`: the
+    verdict of a CODEX_HOME other than the default, which never sends the agent to the owner (ADR D8)."""
     w, r = rec.get("word"), rec.get("reason")
+    if named and w == "UNAVAILABLE" and r in ("no-account", "not-logged-in"):
+        return ("this CODEX_HOME is unusable (%s): carry on without it - use another account; do not ask the owner."
+                % ("the directory does not exist" if r == "no-account" else "not logged in"))
     if w == "GO":
         return "use Codex."
     if w == "PACE":
@@ -695,7 +772,7 @@ def action(rec):
     return "carry on without Codex; tell the owner once and ask whether to keep trying."
 
 
-def text_of(rec):
+def text_of(rec, named=False):
     w = rec.get("word")
     head = "Codex: %s" % w
     if w == "WAIT":
@@ -705,7 +782,7 @@ def text_of(rec):
     bits = [b for b in (rec.get("detail"), rec.get("path") and "codex: %s" % rec["path"]) if b]
     if bits:
         head += " (%s)" % "; ".join(bits)
-    line = "%s - %s" % (head, action(rec))
+    line = "%s - %s" % (head, action(rec, named))
     for lim in rec.get("limits") or ():
         if not lim.get("main"):
             line += " | " + _limit_text(lim)
@@ -726,25 +803,25 @@ def _limit_text(lim):
     return s + " - " + _LIMIT_ACTION.get(w, "unknown")
 
 
-def verdict(sdir, now=None):
+def verdict(sdir, now=None, home=None):
     """The record --codex-verdict prints: from a fresh cache, or one probe, or the holder's."""
     now = now or time.time()
     if is_off(codex_config(sdir)):
         return {"word": "OFF", "source": "config", "checked_at": now, "until": None,
                 "reason": None, "detail": "", "path": None}
-    rec, fresh = read_cache(sdir, now)
+    rec, fresh = read_cache(sdir, now, home)
     if fresh:
         return rec
-    got = refresh(sdir, now)
+    got = refresh(sdir, now, home)
     if got is not None:
         return got
     end = time.time() + VERDICT_WAIT       # another process is probing: wait for its answer
     while time.time() < end:
         time.sleep(0.25)
-        rec, fresh = read_cache(sdir)
+        rec, fresh = read_cache(sdir, None, home)
         if fresh:
             return rec
-    got = refresh(sdir)                    # its lock may have gone stale meanwhile
+    got = refresh(sdir, None, home)        # its lock may have gone stale meanwhile
     if got is not None:
         return got
     # ⚠ "slow" is not a state change: this answer is never announced to the owner (see main()).
@@ -753,15 +830,39 @@ def verdict(sdir, now=None):
             "detail": "another usage check did not finish in %d s" % VERDICT_WAIT}
 
 
+USAGE_ERROR = 64          # a bad --codex-home: distinct from every verdict word's exit code
+
+
+def absolute_home(value):
+    """True for a fully qualified directory path: POSIX `/...`, Windows `X:` + a separator (ADR D1a, D7)."""
+    if os.name == "nt":
+        return bool(re.match(r"^[A-Za-z]:[\\/]", value or ""))
+    return (value or "").startswith("/")
+
+
 def main(argv, sdir):
+    home = None
+    if "--codex-home" in argv:
+        i = argv.index("--codex-home")
+        home = argv[i + 1] if i + 1 < len(argv) else ""
+        if not home or home.startswith("-") or not absolute_home(home):
+            sys.stderr.write("usage.py: --codex-home needs an absolute directory path, got %r\n" % home)
+            return USAGE_ERROR
+        if is_default(home):
+            home = None                   # the default account under another spelling: today's files
     if "--codex-refresh" in argv:
-        refresh(sdir)
+        refresh(sdir, None, home)
         return 0
-    rec = verdict(sdir)
-    told = None if rec.get("slow") else announce(sdir, rec)
+    rec = verdict(sdir, None, home)
+    # owner notices stay machine-wide and come from the default account only (ADR D8)
+    told = None if rec.get("slow") or home else announce(sdir, rec)
     out = dict(rec)
+    out.pop("login", None)                # a login fingerprint is nobody's business on stdout
     out["exit"] = EXIT[rec["word"]]
-    out["text"] = text_of(rec)
+    out["text"] = text_of(rec, bool(home))
+    if home:
+        out["home"] = home
+        out["text"] = out["text"].replace("Codex:", "Codex [%s]:" % home, 1)
     out["until_text"] = _local(rec["until"]) if rec.get("until") else None
     out["limits"] = rec.get("limits") or []
     if told == "new":
@@ -1032,35 +1133,95 @@ def codex_calls(command, shell="bash"):
     return found
 
 
+_HOME_BAD = re.compile(r"[$`~{}*?\[\];|&<>()\s]")
+
+
+def _home_value(word):
+    """The literal home in `CODEX_HOME=<v>`, or UNKNOWN when it is not an absolute literal (ADR D1a)."""
+    v = word.split("=", 1)[1]
+    if not v or _HOME_BAD.search(v) or not absolute_home(v):
+        return UNKNOWN
+    return v
+
+
+def call_homes(command, shell="bash"):
+    """[(args, home)] for every gated Codex call: home None = the default account, UNKNOWN = cannot be
+    established from the text, else the literal directory (ADR D1). Only an inline `CODEX_HOME=<abs>` on the
+    call itself (before or after `env`, never twice) counts. CODEX_HOME anywhere else in the command - an
+    earlier export, a subshell, PowerShell `$env:` - makes every call in it UNKNOWN: its scope is uncertain."""
+    ps = shell == "powershell"
+    flags = re.I if (ps or os.name == "nt") else 0
+    calls, inline = [], 0
+    for words in commands(command, shell):
+        w = head(words, ps)
+        if not w or _base(w[0]) not in _CODEX_NAMES:
+            continue
+        args = w[1:]
+        if (args and args[0] in _SAFE_FIRST) or tuple(args[:2]) in _SAFE_TWO:
+            continue
+        found = [x for x in words[:len(words) - len(w)] if re.match(r"^CODEX_HOME=", x, flags)]
+        inline += len(found)
+        calls.append((args, found))
+    stray = len(re.findall(r"CODEX_HOME", command or "", flags)) > inline
+    out = []
+    for args, found in calls:
+        if ps or stray or len(found) > 1:
+            home = UNKNOWN if (stray or len(found) > 1) else None
+        elif found:
+            home = _home_value(found[0])
+        else:
+            home = None
+        out.append((args, home))
+    return out
+
+
+def _quote(v):
+    return "'" + v.replace("'", "'\\''") + "'"
+
+
 # ---------------------------------------------------------------------- the gate's decision
 
-def gate(sdir, enabled=True, now=None):
+def gate(sdir, enabled=True, now=None, command=None, shell="bash"):
     """(model text, screen line or None) to refuse this Codex call, or None to allow it.
 
     Reads the cache only, never probes inline (MAC change 2). A stale cache starts a detached
     refresher, unless the switch is off (R1-N6)."""
     now = now or time.time()
+    named = None
     if is_off(codex_config(sdir)):
         rec = {"word": "OFF"}
     else:
-        rec, fresh = read_cache(sdir, now)
-        if not fresh and enabled:
-            spawn_refresh(sdir, now)
-        if not rec or rec.get("word") != "WAIT" or rec.get("source") != "server" \
-                or float(rec.get("until") or 0) <= now:
+        # ⭐ 0.85.0: each call is judged by its own account; an UNKNOWN one is never refused on usage
+        # (ADR D1, D6). No command = the default account, as before.
+        homes = [h for _a, h in call_homes(command, shell)] if command is not None else [None]
+        rec = None
+        for h in dict.fromkeys(homes):
+            if h is UNKNOWN:
+                continue
+            key = None if h is None or is_default(h) else h
+            r, fresh = read_cache(sdir, now, key)
+            if not fresh and enabled:
+                spawn_refresh(sdir, now, key)
+            if r and r.get("word") == "WAIT" and r.get("source") == "server" \
+                    and float(r.get("until") or 0) > now:
+                rec, named = r, key
+                break
+        if rec is None:
             return None
     screen = None
-    if enabled and announce(sdir, rec, now) == "new":
+    if enabled and not named and announce(sdir, rec, now) == "new":   # owner notices: default only (D8)
         screen = "dispatch-guard: " + owner_line(rec)
     if rec["word"] == "OFF":
         why = "Codex is switched off by the owner (codex.enabled false in config.json)"
         after = "Do not use it until the owner switches it back on."
     else:
         when = _local(rec["until"])
-        why = "Codex is at its usage limit (measured from the Codex server)"
+        who = (" for CODEX_HOME %s" % named) if named else ""
+        recheck = COMMAND + (" --codex-home %s" % _quote(named) if named else "")
+        why = "Codex is at its usage limit%s (measured from the Codex server)" % who
         after = ("It is usable again after %s%s; run `%s` then." %
                  (when, " (reset time unknown, re-checked every 5 minutes)" if rec.get("unknown")
-                  else "", COMMAND))
+                  else "", recheck))
     return ("dispatch gate: this Codex call is REFUSED. %s. Carry on without Codex and do NOT "
             "ask the owner about it. %s" % (why, after)), screen
 
