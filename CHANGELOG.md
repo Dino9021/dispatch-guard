@@ -33,6 +33,16 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.85.1
+
+- **`usage.py --fetch-now --force`：擁有者要時，直接強制查一次 Claude 用量。**不管資料還新不新、也不管 429 退避還剩多久，都花一次 API 呼叫
+  （擁有者 2026-12-06：「有需要時我可以下指令就直接強制查詢」）。查完照樣蓋上「剛查過」的記號，其他行程在它之後照常等間隔；
+  遇到 429 也照樣算進連續失敗。只在擁有者要求時跑，hook 和背景刷新都不帶這個參數。
+- **`--fetch-now` 沒查時會說出來。**資料還新、或在退避中，它以前只印舊的判斷、看起來像剛查到；現在先印一行
+  「no call spent ...」並附上退避的時間。
+
+---
+
 ## 0.85.0
 
 - **多個 Codex 帳號：每次呼叫依它指定的帳號判斷額度。**用 `CODEX_HOME=<絕對路徑> codex ...` 指定帳號的呼叫，Codex 擋門改看那個帳號的額度，
@@ -3938,6 +3948,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.85.1
+
+- **`usage.py --fetch-now --force`: one Claude usage call on the owner's word.** It spends the call even when the
+  stored number is fresh or a 429 backoff is running (owner, 2026-12-06: 「有需要時我可以下指令就直接強制查詢」). It still
+  stamps the claim, so every other process waits its interval after it, and a 429 it meets still extends the streak.
+  Run it only when the owner asks; no hook and no background refresh passes the flag.
+- **`--fetch-now` now says when it made no call.** With fresh data or a backoff running it used to print the old
+  verdict as if just fetched; it now prints a `no call spent ...` line first, with the backoff note.
 
 ---
 

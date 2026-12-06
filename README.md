@@ -1779,6 +1779,7 @@ dispatch_gate.py        ← 每次工具呼叫都是新行程，跟上面沒有�
   擴充套件確實從不呼叫狀態列，但 gate 會自己 fork 一個背景刷新，所以 `hard_pct_5h`ct` 有數字可以比。
   ⚠ 第一次判定仍然可能是「還沒有數字」—— 那一刻 fetch 才剛送出去。⛔ 但如果**每個** session
   都這樣說，那就是 fetch 一直失敗，不是還沒回來：跑 `usage.py --fetch-now` 看原因。
+  它遵守 429 退避，沒查的時候會印 `no call spent`；擁有者要時，`usage.py --fetch-now --force` 不管退避直接查一次（0.85.1）。
 - ⛔ **只有「還可能是真的」的百分比才會顯示。**
   沒資料、資料比 `stale_min` 還舊、以及視窗其實已經翻頁了，三種情況都顯示 `--`。
   往低估的方向錯是危險的那一邊：一個凍住的低數字，會在最該踩煞車的時候把煞車鬆開。
@@ -3803,7 +3804,9 @@ Read this before trusting it. Every item is a way it can look like it is working
 - ⚠ **The extension alone still leaves the brake with data.** It invokes no statusline, but
   the gate forks its own refresh, so `hard_pct_5h` has a number to compare against. ⚠ The first verdict of a fresh install can still
   read "no numbers yet" — the fetch has only just gone out. ⛔ If EVERY session says it, the
-  fetch is failing rather than pending: `usage.py --fetch-now` prints the reason.
+  fetch is failing rather than pending: `usage.py --fetch-now` prints the reason. It obeys the 429
+  backoff and prints `no call spent` when it made no call; on the owner's word, `usage.py --fetch-now --force`
+  spends one anyway (0.85.1).
 - ⛔ **A percentage is shown only while it can still be true.** No data, data older than
   `stale_min`, and a window that has already turned over all render as `--`. Under-reading is the
   dangerous direction: a frozen low number holds the brake off exactly when it should fire.

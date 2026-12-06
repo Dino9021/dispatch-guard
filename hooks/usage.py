@@ -10,6 +10,9 @@
                              without this the only repair was piping `{}` into
                              --statusline, which nobody discovers. A diagnostic, not a
                              replacement for the statusline or --watch.
+    usage.py --fetch-now --force   The same, but spend the call even when the stored number
+                             is fresh or a 429 backoff is running (owner 2026-12-06: 「有需要時
+                             我可以下指令就直接強制查詢」). Run it only when the owner asks.
     usage.py --watch [--every N] Print the usage line every N seconds (default 30).
                              ⭐ For the VS Code extension, whose panel does NOT render a
                              statusline: measured on 2.1.246, `statusLine` appears 0 times
@@ -1169,6 +1172,14 @@ def _claim_decide(sdir, due):
             return False
     except OSError:
         pass                                     # no claim yet, or unreadable
+    _stamp_claim(sdir)
+    return True
+
+
+def _stamp_claim(sdir):
+    """Record an attempt in fetch.claim, so other processes wait their interval after it.
+    A failure to write is ignored: better to fetch than to go blind."""
+    path = os.path.join(sdir, "fetch.claim")
     try:
         os.makedirs(sdir, exist_ok=True)
         tmp = path + ".tmp"
@@ -1176,8 +1187,7 @@ def _claim_decide(sdir, due):
             f.write(time.strftime("%Y-%m-%d %H:%M:%S"))
         os.replace(tmp, path)                    # atomic, and stamps a fresh mtime
     except OSError:
-        return True     # cannot record the attempt; better to fetch than to go blind
-    return True
+        pass
 
 
 # ⭐ A 429 STREAK DOUBLES THE WAIT, owner 2026-10-29. One fetch_seconds after every 429 kept
@@ -1231,12 +1241,16 @@ def rate_limit_note(sdir, due):
         time.strftime("%H:%M", time.localtime(rl["last"] + _backoff(rl, due))))
 
 
-def ensure_fresh(sdir, cfg, force=False):
+def ensure_fresh(sdir, cfg, force=False, override=False):
     """Refresh token_usage.json when the stored number is older than fetch_seconds.
 
     `force` skips the age check only - resume.do_run() wants a live reading before it wakes a
     window, because a file fetched just before a reset is "fresh" by age and stale by content.
     _claim_attempt() still applies: forcing never bypasses the pile-on guard or the backoff.
+
+    `override` skips BOTH, for `--fetch-now --force` only - a person typing one command, never
+    a loop or a hook (owner 2026-12-06). It still stamps the claim, so every other process
+    waits its interval after it, and a 429 it meets still extends the streak.
 
     Returns None when nothing needed doing or the fetch succeeded, else the reason string.
 
@@ -1268,10 +1282,12 @@ def ensure_fresh(sdir, cfg, force=False):
     """
     due = _interval(cfg)                         # fetch_seconds + up to 30 s of jitter
     prev = read_json(cfg["token_usage_file"], None)
-    if not force and isinstance(prev, dict) and isinstance(prev.get("ts"), (int, float)):
+    if not (force or override) and isinstance(prev, dict) and isinstance(prev.get("ts"), (int, float)):
         if (time.time() * 1000 - prev["ts"]) / 1000.0 < due:
             return prev, None                    # still fresh; spend no call
-    if not _claim_attempt(sdir, due):
+    if override:
+        _stamp_claim(sdir)                       # the owner's one call; others wait after it
+    elif not _claim_attempt(sdir, due):
         return prev, None                        # someone else just tried; do not pile on
     got = fetch(cfg, sdir)
     if isinstance(got, str):
@@ -4114,6 +4130,28 @@ def selftest():
         assert why2 is None and rec2 == fresh, (
             "the FRESH path must hand the record back by value: %r %r" % (rec2, why2))
         assert not calls, "the fresh path made a request"
+        # ⭐ --fetch-now --force (owner 2026-12-06): fresh data, a held claim and a 429 streak
+        # all stand in the way, and the call is still made - once - and stamps the claim.
+        _note_rate_limit(tmp, True)
+        _stamp_claim(tmp)
+        assert ensure_fresh(tmp, cfg)[1] is None and not calls, "precondition: nothing fetches"
+        _old = time.time() - 10000                 # an old claim: only the forced call can renew it
+        os.utime(os.path.join(tmp, "fetch.claim"), (_old, _old))
+        rec3, why3 = ensure_fresh(tmp, cfg, override=True)
+        assert len(calls) == 1 and "429" in (why3 or "") and rec3 == fresh, (calls, why3, rec3)
+        assert rate_limited(tmp)["streak"] == 2, "a forced 429 must still count"
+        assert not _claim_attempt(tmp, 120), "the forced call must stamp the claim"
+        import io, contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            fetch_now(tmp, cfg)
+        assert "no call spent" in out.getvalue() and "--force" in out.getvalue() and len(calls) == 1, (
+            out.getvalue(), calls)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            fetch_now(tmp, cfg, force=True)
+        assert "fetch FAILED" in out.getvalue() and len(calls) == 2, (out.getvalue(), calls)
+        _note_rate_limit(tmp, False)
     finally:
         globals()["fetch"] = saved
 
@@ -5717,7 +5755,7 @@ def selftest():
     return 0
 
 
-def fetch_now(sdir, cfg):
+def fetch_now(sdir, cfg, force=False):
     """`usage.py --fetch-now` - spend one call, then print the verdict. Exit code is it.
 
     ⛔ WHY THIS EXISTS AS A NAMED MODE. The capability was already here but unreachable by
@@ -5736,9 +5774,15 @@ def fetch_now(sdir, cfg):
     for it out of the very allowance being measured. This costs one HTTP GET and returns the
     real number.
     """
-    record, reason = ensure_fresh(sdir, cfg)
+    before = (read_json(cfg["token_usage_file"], None) or {}).get("ts")
+    record, reason = ensure_fresh(sdir, cfg, override=force)
     if reason:
         print("fetch FAILED: %s" % reason)
+    elif not force and (record or {}).get("ts") == before:
+        # ⭐ Say so when no call was made: printing the old verdict silently read as a fresh one.
+        note = rate_limit_note(sdir, _interval(cfg))
+        print("no call spent: the stored number is still fresh, or a backoff is running%s"
+              " - `--fetch-now --force` spends one anyway" % (" (%s)" % note if note else ""))
     v = verdict(sdir, cfg)
     print(v["text"])
     return v["exit"]
@@ -5756,7 +5800,7 @@ def main():
     sdir = state_dir(argv)
     cfg = config(sdir)
     if "--fetch-now" in argv:
-        return fetch_now(sdir, cfg)
+        return fetch_now(sdir, cfg, force="--force" in argv)
     if "--statusline" in argv:
         return collect(sdir, cfg)
     if "--watch" in argv:
