@@ -2689,7 +2689,7 @@ def emit_with(event, own_text, wind, systemMessage=None):
     return context_note(event, "\n\n".join(parts), systemMessage=systemMessage)
 
 
-# ⭐ 0.86.0: THE SESSION'S OWN MODEL, CHECKED ONCE PER START (ADR Memory/tasks/
+# ⭐ 0.86.0: THE SESSION'S OWN MODEL, CHECKED ONCE PER START, AND ON A MID-SESSION SWITCH SINCE 0.86.1 (ADR Memory/tasks/
 # 20261210-212950-session-model-price-reminder). Owner 2026-12-10: at a session's start or restart,
 # when its model costs more than the plugin setting `max_model_price`, stop and ask - a reminder,
 # never a hard block; the owner may keep the dearer model.
@@ -2767,6 +2767,33 @@ def keep_fresh(*paths):
             pass
 
 
+def write_marker(path, model, gen):
+    """Rewrite a settled model marker as `<model>\n<switch count>`, atomically where it can.
+
+    ⛔ NOT open("w") ALONE (0.86.1 review F2, MAC): that truncates first, and a parallel call
+    reading in between sees an empty file. A temporary file plus os.replace never shows a reader
+    an empty marker; on Windows the replace can fail while a reader holds the file open, and then
+    a plain write is the fallback - the empty-read guard in model_reminder covers that window.
+    """
+    text = "%s\n%d" % (model, gen)
+    tmp = "%s.tmp-%d" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        return
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError:
+        pass
+
+
 def model_reminder(payload, root, sdir, cfg):
     """None, or {"kind": "ask"|"note", "reason", "context", "screen"} for this PreToolUse.
 
@@ -2783,23 +2810,80 @@ def model_reminder(payload, root, sdir, cfg):
     if not sid:
         return None
     mark = state_path(sdir, sid, "model-checked-" + model_epoch(sdir, sid))
-    if os.path.exists(mark):
+    settled = os.path.exists(mark)
+    if settled:
         keep_fresh(mark, state_path(sdir, sid, "model-epoch"))
-        return None                     # this start is settled
     model = newest_model(payload.get("transcript_path"))
     if not model:
         return None                     # not known yet: try again at the next call
+    base, gen = None, 0
+    if settled:
+        # ⭐ 0.86.1 (owner, 2026-12-11): a /model switch in the MIDDLE of a start is checked too,
+        # EVERY time the session moves onto another model - a dear model the owner approved,
+        # left and came back to is asked about again (their words: 「再度換到高 cost 模型時，
+        # 也會觸發」). The start's marker holds the model last seen and a switch count; each
+        # switch is claimed by its own exclusive file, so parallel calls give ONE dialog.
+        try:
+            with open(mark, encoding="utf-8") as f:
+                seen = f.read().split("\n")
+        except OSError:
+            return None
+        last = seen[0].strip()
+        if not last:
+            # ⛔ read while another call was rewriting it (0.86.1 review F2, MAC): never guess
+            # a count from an empty read - that re-claims an old switch. Look again next call.
+            return None
+        if last == model:
+            return None
+        if last == "clear":
+            # the settled marker /clear wrote for a new id names no model: the first one seen
+            # is the model the session already ran on - adopt it, never ask (review A, L5-a).
+            write_marker(mark, model, 0)
+            return None
+        try:
+            gen = int(seen[1]) if len(seen) > 1 else 0      # a 0.86.0 marker: the name only
+        except ValueError:
+            return None
+        epoch = model_epoch(sdir, sid)
+        nxt = state_path(sdir, sid, "model-switch-%s-%d" % (epoch, gen + 1))
+        if os.path.exists(nxt):
+            # ⛔ a switch was claimed but the marker never caught up (a crash or a failed write
+            # between the two - 0.86.1 review F1): without this repair every later switch of the
+            # start would hit an existing claim and stay silent. Adopt the claim; if it was for
+            # THIS model it has been dealt with, otherwise this call is the next switch.
+            try:
+                with open(nxt, encoding="utf-8") as f:
+                    claimed = f.read().strip()
+            except OSError:
+                return None
+            if not claimed:
+                return None             # the claimer is still writing it
+            write_marker(mark, claimed, gen + 1)
+            if claimed == model:
+                return None
+            gen += 1
+            nxt = state_path(sdir, sid, "model-switch-%s-%d" % (epoch, gen + 1))
+        base = mark
+        mark = nxt
 
     def claim():
-        # ⭐ EXCLUSIVE: parallel tool calls at the first check produce ONE dialog (round 1).
+        # ⭐ EXCLUSIVE: parallel tool calls at one check produce ONE dialog (round 1).
         try:
             os.makedirs(os.path.dirname(mark), exist_ok=True)
             fd = os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, model.encode("utf-8", "replace"))
             os.close(fd)
-            return True
         except OSError:
             return False
+        if base:
+            # the switch is ours: record the model now in use, and drop the claim before it.
+            write_marker(base, model, gen + 1)
+            try:
+                os.remove(state_path(sdir, sid, "model-switch-%s-%d"
+                                     % (model_epoch(sdir, sid), gen)))
+            except OSError:
+                pass
+        return True
 
     limit = cfg.get("max_model_price", DEFAULTS["max_model_price"])
     _label, price, _exact = model_price(model)
@@ -2829,7 +2913,7 @@ def model_reminder(payload, root, sdir, cfg):
         tool = str(payload.get("tool_name") or "tool")[:60]
         reason = ("dispatch-guard: %s. This dialog is ALSO the permission prompt for the %s call "
                   "shown with it. Allow = keep this model for this session AND run that call; "
-                  "you are not asked again until the next start. Deny = that call does not run; "
+                  "you are not asked again until the next start or the next switch to a model over the limit. Deny = that call does not run; "
                   "switch with /model, then tell the agent to continue." % (what, tool))
         context = ("dispatch-guard asked the owner whether to keep this session's model (%s, $%g "
                    "per million input tokens, above their limit $%g). If this call was denied, "

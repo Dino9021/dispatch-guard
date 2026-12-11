@@ -33,6 +33,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.86.1
+
+- **對話中途用 `/model` 換到太貴的模型，也會提醒**（擁有者 2026-12-11）。0.86.0 只在開始或續接後的第一個工具呼叫檢查一次，
+  之後換成更貴的模型不會再問。現在每次一般的工具呼叫都比對目前的模型（約 1 毫秒；派子代理、子代理自己的呼叫、被 gate 擋下的呼叫不比對，換模型會在下一次一般呼叫時被發現）：**每次**換到超過 `max_model_price` 的模型就再問一次
+  —— 先前同意過的模型，換走再換回來也會重問（擁有者指定）；換到沒超過的模型不出聲。沒人能回答時一樣只留說明，絕不擋。
+  `/clear` 之後沿用當時的模型不問，之後再換才問。
+
+---
+
 ## 0.86.0
 
 - **開始或續接時，session 自己的模型太貴就提醒擁有者一次。**（擁有者 2026-12-10：「在 session start 或 restart 的時候觸發檢查，
@@ -3969,6 +3978,18 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.86.1
+
+- **A `/model` switch in the middle of a session is checked too** (owner, 2026-12-11). 0.86.0 checked once, at the first
+  tool call after a start or resume, so switching to a dearer model later was never asked about. Now every ordinary tool call
+  compares the current model (about 1 ms; a dispatch, a sub-agent's own call and a call the gate refuses do
+  not, so a switch just before one of those is caught at the next ordinary call): **every** switch onto a model over `max_model_price` is asked about -
+  also back onto one you approved earlier and then left (the owner's choice) - and a switch to a model under the limit
+  is silent. Where nobody can answer it is still a note, never a block. After `/clear` the model in use
+  is adopted without asking; a later switch is asked about.
 
 ---
 

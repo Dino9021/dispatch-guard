@@ -3240,6 +3240,103 @@ def case_session_model_reminder(gate, sdir, root):
         transcript("m-nostart", fable)
         assert decision(call(gate, "m-nostart")) == "ask", "a session with no epoch was never asked"
 
+        # ⭐ 0.86.1 (owner, 2026-12-11): a /model switch in the MIDDLE of a start is checked too,
+        # every time the session moves onto a model over the limit - also one it approved before.
+        transcript("m-switch", "claude-opus-5-5")
+        assert decision(call(gate, "m-switch")) is None
+        transcript("m-switch", "claude-opus-5-5", fable)            # /model fable
+        r = call(gate, "m-switch")
+        assert decision(r) == "ask" and fable in reason(r), \
+            "a switch to a dearer model in mid-session was not asked about: %r" % (r,)
+        assert "next switch" in reason(r), reason(r)
+        assert decision(call(gate, "m-switch")) is None, "the switched-to model was asked twice"
+        assert decision(call(gate, "m-switch")) is None
+        # back under the limit: nothing
+        transcript("m-switch", "claude-opus-5-5", fable, "claude-opus-5-5")
+        r = call(gate, "m-switch")
+        assert decision(r) is None and not screen(r), r
+        # ⛔ the owner's case: approved, used, left, and switched to AGAIN - asked again.
+        transcript("m-switch", "claude-opus-5-5", fable, "claude-opus-5-5", fable)
+        assert decision(call(gate, "m-switch")) == "ask", \
+            "switching back onto a dear model approved earlier was not asked about again"
+        assert decision(call(gate, "m-switch")) is None
+        # one dear model to another dear one: asked
+        transcript("m-switch", fable, "claude-opus-4-1")
+        assert decision(call(gate, "m-switch")) == "ask"
+        # the claims of old switches do not pile up
+        sw = [n for n in os.listdir(os.path.join(sdir, "state"))
+              if n.startswith("m-switch.model-switch-")]
+        assert len(sw) == 1, sw
+        # the dear model first (answered), a cheap one, then the dear one again: asked again
+        transcript("m-back", fable)
+        assert decision(call(gate, "m-back")) == "ask"
+        transcript("m-back", fable, "claude-opus-5-5")
+        assert decision(call(gate, "m-back")) is None
+        transcript("m-back", fable, "claude-opus-5-5", fable)
+        assert decision(call(gate, "m-back")) == "ask"
+        # ⛔ after a /clear with a new id the model already in use is adopted, not asked; a
+        # LATER switch is asked.
+        assert decision(call(gate, "m-cleared")) is None
+        transcript("m-cleared", fable, "claude-opus-4-1")
+        assert decision(call(gate, "m-cleared")) == "ask", "a switch after /clear was not asked"
+        # nobody can answer: the switch gets the note, not a dialog
+        transcript("m-swnote", "claude-opus-5-5")
+        assert decision(call(gate, "m-swnote", permission_mode="dontAsk")) is None
+        transcript("m-swnote", "claude-opus-5-5", fable)
+        r = call(gate, "m-swnote", permission_mode="dontAsk")
+        assert decision(r) is None and fable in screen(r), r
+        assert not screen(call(gate, "m-swnote", permission_mode="dontAsk")), "noted twice"
+        # ⛔ parallel calls at one switch: ONE dialog (the claim of this switch is already taken)
+        transcript("m-swrace", "claude-opus-5-5")
+        assert decision(call(gate, "m-swrace")) is None
+        transcript("m-swrace", "claude-opus-5-5", fable)
+        ep = gate.model_epoch(sdir, "m-swrace")
+        with open(gate.state_path(sdir, "m-swrace", "model-switch-%s-1" % ep), "w") as f:
+            f.write(fable)
+        assert decision(call(gate, "m-swrace")) is None, "the second racer at a switch asked too"
+
+        # ⛔ review F2 / MAC: a marker read EMPTY (mid-rewrite) is never taken as count 0.
+        transcript("m-empty", "claude-opus-5-5")
+        assert decision(call(gate, "m-empty")) is None
+        ep = gate.model_epoch(sdir, "m-empty")
+        mk = gate.state_path(sdir, "m-empty", "model-checked-" + ep)
+        gate.write_marker(mk, "claude-opus-5-5", 3)
+        with open(gate.state_path(sdir, "m-empty", "model-switch-%s-1" % ep), "w") as f:
+            f.write("claude-opus-4-1")             # an old claim still on disk
+        with open(mk, "w") as f:
+            f.write("")
+        transcript("m-empty", "claude-opus-5-5", fable)
+        assert decision(call(gate, "m-empty")) is None, "an empty marker read was acted on"
+        gate.write_marker(mk, "claude-opus-5-5", 3)
+        r = call(gate, "m-empty")
+        assert decision(r) == "ask", "after the rewrite finished, the switch was not asked: %r" % (r,)
+        with open(mk, encoding="utf-8") as f:
+            assert f.read() == fable + "\n4", "the count went backwards"
+        assert not [n for n in os.listdir(os.path.join(sdir, "state"))
+                    if n.startswith("m-empty.model-checked-") and ".tmp-" in n], "a temp file was left"
+        # ⛔ review F1: a claim taken but the marker never rewritten (a crash in between) is
+        # repaired - the start does not go silent for good.
+        transcript("m-crash1", "claude-opus-5-5")
+        assert decision(call(gate, "m-crash1")) is None
+        ep = gate.model_epoch(sdir, "m-crash1")
+        with open(gate.state_path(sdir, "m-crash1", "model-switch-%s-1" % ep), "w") as f:
+            f.write(fable)                         # claimed fable, then died
+        transcript("m-crash1", "claude-opus-5-5", fable)
+        assert decision(call(gate, "m-crash1")) is None   # that switch was the dead call's
+        transcript("m-crash1", "claude-opus-5-5", fable, "claude-opus-5-5")
+        assert decision(call(gate, "m-crash1")) is None
+        transcript("m-crash1", "claude-opus-5-5", fable, "claude-opus-5-5", fable)
+        assert decision(call(gate, "m-crash1")) == "ask", \
+            "after a dead claim, a later switch onto the dear model stayed silent"
+        # ...and a stale claim for ANOTHER model: this call is the next switch, and asks.
+        transcript("m-crash2", "claude-opus-5-5")
+        assert decision(call(gate, "m-crash2")) is None
+        ep = gate.model_epoch(sdir, "m-crash2")
+        with open(gate.state_path(sdir, "m-crash2", "model-switch-%s-1" % ep), "w") as f:
+            f.write("claude-haiku-5-5")
+        transcript("m-crash2", "claude-opus-5-5", fable)
+        assert decision(call(gate, "m-crash2")) == "ask", "a stale claim for another model hid a switch"
+
         # ⭐ ONE DEFAULT, THREE PLACES: the plugin's setting, the gate's fallback and DEFAULTS.
         with open(repo_path(".claude-plugin", "plugin.json"), encoding="utf-8") as f:
             shipped = json.load(f)["userConfig"]["max_model_price"]

@@ -161,7 +161,7 @@ sub-agent's model may cost in US dollars per million **input** tokens. ⭐ Since
 `config.json` value is ignored and logged - and the same number is the ceiling for the
 **session's own model**: at the first tool call after a start or resume, a session whose model
 costs more is reminded once (a dialog when a person can answer, otherwise a note; never a
-refusal). Above it the gate refuses
+refusal); every `/model` switch in mid-session onto a model over it is reminded the same way. Above it the gate refuses
 — or, when a person can answer, puts the dispatch to the owner as a permission dialog with the
 price in it (`over_price`, 0.70): in a run the owner declared unattended (their prompt said
 無人職守, 無人值守, 無人模式, 自動模式, 做完再叫我 or unattended) it is refused, because a dialog nobody answers
