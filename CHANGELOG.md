@@ -33,6 +33,18 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.86.2
+
+- **開始或重開 session 時，取消「無人職守」的宣告**（擁有者 2026-12-11）。以前只要某一句 prompt 出現過 無人職守 之類的字，
+  這個 session 就一直被當成無人職守，重開也不取消 —— 於是擁有者明明在電腦前，模型太貴的提醒卻只留說明不跳框，
+  超價的子代理派工也直接被拒絕。現在 `startup`／`resume` 的 SessionStart 會刪掉這個標記、記 `UNATTENDED-CLEARED`，
+  並在畫面上說一聲；壓縮、`/clear`、之後的 prompt 都不會取消，子代理也不會。要再宣告，再說一次那個字就好。
+  ⚠ 代價：在無人職守進行中重開 session、沒再說一次就離開，遇到確認框會停在那裡等人。
+  ADR `Memory/tasks/20261211-102234-unattended-cleared-at-start/`。
+- 測試：`route-A stop` 的時鐘偶發失敗修好了（MAC，c08d0ce；只動測試）。
+
+---
+
 ## 0.86.1
 
 - **對話中途用 `/model` 換到太貴的模型，也會提醒**（擁有者 2026-12-11）。0.86.0 只在開始或續接後的第一個工具呼叫檢查一次，
@@ -3978,6 +3990,19 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.86.2
+
+- **A session start or restart ends the "unattended" declaration** (owner, 2026-12-11). Before, one prompt containing a word
+  such as 無人職守 marked the session unattended for good, restarts included - so with the owner at the keyboard the
+  session-model reminder came as a note instead of a dialog, and an over-price sub-agent dispatch was refused outright.
+  Now a `startup` / `resume` SessionStart removes the marker, logs `UNATTENDED-CLEARED` and says so on screen; compaction,
+  `/clear` and later prompts do not end it, and neither does a sub-agent. Say the word again to declare the run unattended.
+  ⚠ The cost: restart a session in the middle of an unattended run and walk away without saying it again, and a dialog
+  waits for you. ADR `Memory/tasks/20261211-102234-unattended-cleared-at-start/`.
+- Tests: the `route-A stop` clock flake is fixed (MAC, c08d0ce; test only).
 
 ---
 

@@ -4529,6 +4529,41 @@ def session_text(cfg, scr, task_root_ready, skills_line, brake, model_line, note
                runnable("usage.py"), model_line, "".join(notes)))
 
 
+def end_unattended_at_start(payload, root, sdir):
+    """(context, screen): the unattended declaration ENDS at a session start or restart (0.86.2).
+
+    Owner, 2026-12-11 (ADR Memory/tasks/20261211-102234-unattended-cleared-at-start): whoever
+    starts or restarts a session is present, so dialogs can be answered again. Measured the same
+    day: a marker written by a prompt that only MENTIONED the word outlived two restarts and
+    turned the session-model dialog into a note with the owner at the keyboard.
+    ⛔ `startup` and `resume` ONLY. Not compact (the harness does that in the middle of a run),
+    not /clear (a context reset inside one sitting, and not a start for the model reminder
+    either), never a later prompt (a mid-run message adds work - unattended-work 15), and never
+    for a sub-agent (`agent_id`): it carries the PARENT's session id.
+    ⭐ SAID ON SCREEN, not only logged: an owner who restarts in the middle of an unattended run
+    must learn that the run is attended again unless they say the word once more.
+    """
+    if payload.get("source") not in ("startup", "resume") or payload.get("agent_id"):
+        return "", ""
+    sid = payload.get("session_id")
+    if not sid:
+        return "", ""
+    mark = state_path(sdir, sid, "unattended-declared")
+    try:
+        with open(mark, encoding="utf-8") as f:
+            word = f.read().strip()[:40] or "?"
+        os.remove(mark)
+    except OSError:
+        return "", ""
+    log(root, "UNATTENDED-CLEARED source=%s word=%r sid=%s"
+        % (payload.get("source"), word, str(sid)[:8]))
+    line = ("this session was declared unattended earlier (%r); a session start or restart ends "
+            "that, so permission dialogs are shown again. Say the word again in a prompt to "
+            "declare this run unattended." % word)
+    return ("dispatch-guard: " + line + " Do not treat this run as unattended unless the owner "
+            "says so again.", line)
+
+
 def on_session_start(payload, root, sdir, cfg):
     try:
         os.makedirs(os.path.join(sdir, "state"), exist_ok=True)
@@ -4647,7 +4682,9 @@ def on_session_start(payload, root, sdir, cfg):
              maybe_adopt_statusline(cfg, sdir),
              maybe_refresh_statusline(root, sdir),
              # ⭐ resumed / cleared / compacted: re-check-in on the cowork board (0.68, D8)
-             cowork_wake_note(payload, root, sdir, cfg)]
+             cowork_wake_note(payload, root, sdir, cfg),
+             # ⭐ 0.86.2: the unattended declaration ends at a start or restart
+             end_unattended_at_start(payload, root, sdir)]
     notes = [failed_resume_note(sdir) if attended() else "",
              stand_down_resume(root, sdir, v, payload.get("session_id"))]
     notes += [c or "" for c, _s in pairs]
@@ -4999,7 +5036,8 @@ def note_unattended_declaration(payload, root, sdir, cfg, sid):
 
     The words are the owner's own (the unattended-work skill's trigger words, 0.69.2). The marker
     is per session and never cleared by a later prompt: a mid-run message adds work, it does not
-    end an unattended run (unattended-work §15). What it changes: a dispatch over max_model_price
+    end an unattended run (unattended-work §15). ⭐ 0.86.2: a session START or RESTART does end
+    it - see end_unattended_at_start() - and prune_state's age sweep removes a stale one. What it changes: a dispatch over max_model_price
     is REFUSED instead of asked (nobody can answer a dialog), and guard_unattended_first asks for
     the skill before the first dispatch - in no other session does it. A false match (the word in
     another sense) costs a refusal, which is the pre-0.70 behaviour. Returns the nudge for the

@@ -866,6 +866,40 @@ def case_unattended_first(gate, sdir, root):
     assert not os.path.exists(gate.state_path(sdir, sid_name, "unattended-declared")), \
         "the word `unattended-work` was read as a declaration"
 
+    # ⭐ 0.86.2 (owner, 2026-12-11): a session START or RESTART ends the declaration - whoever
+    # restarts it is present. compact, /clear and a sub-agent's start do not; said on screen.
+    sid_end = "s-ends-at-start"
+    stamp_session(gate, sdir, sid_end)
+    mark_end = gate.state_path(sdir, sid_end, "unattended-declared")
+
+    def start(source, **extra):
+        p = {"hook_event_name": "SessionStart", "cwd": root, "session_id": sid_end, "source": source}
+        p.update(extra)
+        return run_gate(gate, p)
+
+    for source in ("compact", "clear"):
+        declare(sid_end)
+        r = start(source)
+        assert os.path.exists(mark_end), "%s ended the unattended declaration" % source
+        assert "declared unattended earlier" not in json.dumps(r, ensure_ascii=False), r
+    r = start("resume", agent_id="agent-x")
+    assert os.path.exists(mark_end), "a sub-agent's SessionStart ended the parent's declaration"
+    for source in ("resume", "startup"):
+        declare(sid_end)
+        assert os.path.exists(mark_end)
+        r = start(source)
+        assert not os.path.exists(mark_end), "%s did not end the unattended declaration" % source
+        assert "UNATTENDED-CLEARED source=%s" % source in gitlog(root), gitlog(root)[-300:]
+        assert "declared unattended earlier" in (r or {}).get("systemMessage", ""), \
+            "the owner was not told on screen: %r" % (r,)
+        assert "declared unattended earlier" in json.dumps(r, ensure_ascii=False)
+    # nothing declared: a start says nothing about it
+    r = start("resume")
+    assert "declared unattended earlier" not in json.dumps(r, ensure_ascii=False), r
+    # and saying the word again declares the run again
+    declare(sid_end)
+    assert os.path.exists(mark_end), "the run could not be declared again after a restart"
+
     # ⛔ ITS OWN OFF SWITCH LEAVES A TRACE. `guard_unattended_first: false` used to gate the
     # CALL, so the one guard whose switch produced no log line was this one - and an off
     # switch that leaves no trace is indistinguishable from a guard that ran and found

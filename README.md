@@ -59,7 +59,7 @@ skill 是模型看了描述之後**自己決定**要不要用；文件是模型*
 | ⛔ 拒絕 `git commit -m` | 訊息寫成檔案，用 `-F <路徑>` |
 | ⛔ 拒絕**把錯誤訊息吞掉**的搜尋 | `2>/dev/null`、`2>$null`、`--no-messages`、grep 的 `-s` |
 | ⛔ **沒載入 `dispatch-protocol` 就拒絕派工** | 每一次都拒絕，直到它被叫過。`require_dispatch_protocol` |
-| ⭐ 你**宣告無人職守**（prompt 含 無人職守／無人值守／無人模式／自動模式／做完再叫我／unattended）之後，沒載入 `unattended-work` 就派工，**拒絕一次** | 0.70 起只在你宣告的那種 run 才問；沒宣告的 session 派工時不擋也不唸（SessionStart 的提醒不變）。要變成閘門就開 `require_unattended_work` |
+| ⭐ 你**宣告無人職守**（prompt 含 無人職守／無人值守／無人模式／自動模式／做完再叫我／unattended；宣告到你開始或重開這個 session 為止，重開後畫面會說明已取消，要再宣告就再說一次）之後，沒載入 `unattended-work` 就派工，**拒絕一次** | 0.70 起只在你宣告的那種 run 才問；沒宣告的 session 派工時不擋也不唸（SessionStart 的提醒不變）。要變成閘門就開 `require_unattended_work` |
 | ⛔ **Codex 用量到上限時拒絕 agent 的 Codex 呼叫**（以 Codex 伺服器的數字為準），退回訊息寫重設時間、叫它別問你 | `codex_gate`（0.76.0）。只讀快取，查不到用量就放行。見下方「Codex 用量判斷」 |
 | ⛔ 拒絕**使用 Codex 免費重設券**的請求 —— 一律不用 | `guard_reset_credit`（0.76.0）。只是提到名稱的文字不擋 |
 | ⚠ `cd <相對路徑> && …` 出警告 | `cd` 失敗時，後面整串安靜地不執行 |
@@ -1939,7 +1939,7 @@ one are byte-identical on screen. Each has its own switch; all default to on.
 | ⛔ refuses `git commit -m` | write the message to a file and use `-F <path>` |
 | ⛔ refuses a search with **its errors silenced** | `2>/dev/null`, `2>$null`, `--no-messages`, and `-s` for grep |
 | ⛔ **refuses every dispatch until `dispatch-protocol` has been invoked** | `require_dispatch_protocol` — that skill is what the gate enforces |
-| ⭐ refuses the **first** dispatch of a run **you declared unattended** (your prompt said 無人職守 / 無人值守 / 無人模式 / 自動模式 / 做完再叫我 / unattended) when `unattended-work` was never invoked | since 0.70 only in a declared run; an undeclared session is neither refused nor nagged at dispatch (the SessionStart reminder is unchanged). A nag, not a gate. `require_unattended_work` makes it a gate |
+| ⭐ refuses the **first** dispatch of a run **you declared unattended** (your prompt said 無人職守 / 無人值守 / 無人模式 / 自動模式 / 做完再叫我 / unattended; the declaration lasts until you start or restart the session - the screen then says it ended, and saying the word again renews it) when `unattended-work` was never invoked | since 0.70 only in a declared run; an undeclared session is neither refused nor nagged at dispatch (the SessionStart reminder is unchanged). A nag, not a gate. `require_unattended_work` makes it a gate |
 | ⛔ **refuses an agent's Codex call while the Codex account is at its usage limit** (measured from the Codex server), naming the reset time and telling it not to ask you | `codex_gate` (0.76.0). Reads a cache only; when usage cannot be measured, the call goes through. See "The Codex verdict" below |
 | ⛔ refuses **spending a free Codex reset credit** — never used | `guard_reset_credit` (0.76.0). Text that only names the method passes |
 | ⚠ warns on `cd <relative> && …` | when the `cd` fails, everything after it silently does not run |

@@ -32,7 +32,34 @@ def main():
     import dispatch_gate as gate
 
     with scratch_dir("route-a-stop") as sdir:
-        reset = time.time() + 3 * 3600
+        # ⛔ THE RESET IS A 10-MINUTE MARK AT 0 s, NEVER "NOW + 3 h". Real resets land on :00, :10 ...
+        # :50 (owner; every resets_at in the Mac's history agrees, after usage.py snaps the API's
+        # jitter to the minute). An any-second reset failed this test 118 s an hour: reset + 60 s
+        # rounded up to :00/:30, wake_time() moved one minute on, met the alarm's minute, gave None.
+        def mark(minute_of_hour=None):
+            """The next local 10-minute mark (or the next given minute of an hour) past now + 3 h."""
+            lt = time.localtime(time.time() + 3 * 3600)
+            if minute_of_hour is None:
+                return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour,
+                                    (lt.tm_min // 10 + 1) * 10, 0, 0, 0, -1))
+            return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, lt.tm_hour + 1,
+                                minute_of_hour, 0, 0, 0, -1))
+
+        def wake_minute(reset, at):
+            line = gate.route_a_line(sdir, None, {"at": at, "armed_for_reset": reset,
+                                                  "handoff": os.path.join(sdir, "HANDOFF.md")})
+            assert line.startswith(gate.ROUTE_A_LEAD), "route_a_line gave no wake sentence: %r" % line
+            return int(line.split('with cron "')[1].split()[0])
+
+        # :00 and :30 are the resets where the old test failed; the wake is the minute after.
+        for m, want in ((0, 1), (10, 11), (30, 31)):
+            got = wake_minute(mark(m), mark(m) + 180)
+            assert got == want, "a :%02d reset woke at minute %d, not %d" % (m, got, want)
+        # the :00/:30 skip itself: an alarm 12 min after a :20 reset puts "2 min before it" on :30,
+        # where CronCreate may fire up to 90 s early - so the wake moves to :31.
+        got = wake_minute(mark(20), mark(20) + 12 * 60)
+        assert got == 31, "a wake landing on :30 was not moved to :31: minute %d" % got
+        reset = mark()
         ask = gate.route_a_line(sdir, None, {"at": reset + 180, "armed_for_reset": reset,
                                              "handoff": os.path.join(sdir, "HANDOFF.md")})
         assert ask.startswith(gate.ROUTE_A_LEAD), "route_a_line gave no wake sentence: %r" % ask
