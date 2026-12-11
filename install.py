@@ -709,9 +709,17 @@ def status():
             "soft_pct": "soft_pct_5h (and soft_pct_7d, which is new)",
             "hard_pct": "hard_pct_5h (and hard_pct_7d, which is new)",
             "seven_day_binding_pct": "soft_pct_7d",
-            "model_ceiling": "max_model_price",
             "require_skills": "require_dispatch_protocol / require_unattended_work",
         }
+        # ⛔ 0.86.0: MOVED OUT OF config.json ALTOGETHER - into the plugin's own setting (ADR
+        # Memory/tasks/20261210-212950-session-model-price-reminder D8). The gate ignores it here.
+        for moved in ("max_model_price", "dispatch.max_model_price",
+                      "model_ceiling", "dispatch.model_ceiling"):
+            if moved in have:
+                drifted.append("%s = %s   ⛔ IGNORED - not read from config.json any more. "
+                               "Set it in the plugin's settings: /plugin -> Manage -> "
+                               "dispatch-guard -> max_model_price (default 4). Delete the key here."
+                               % (moved, json.dumps(have[moved], ensure_ascii=False)))
         for old_key, new_key in RENAMED.items():
             if old_key in have:
                 drifted.append("%s = %s   ⛔ IGNORED - this key is not read any more. It is "

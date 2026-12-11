@@ -124,9 +124,15 @@ DEFAULTS = {
     # out. A slot somebody else owns is never touched. Set false to keep the slot empty.
     "auto_statusline": True,
     # ⭐ THE MOST A SUB-AGENT'S MODEL MAY COST: US dollars per million INPUT tokens, compared
-    # against the published base input price in model_pricing.json. 5 allows haiku, sonnet and
-    # the current opus; it refuses fable and the retired opus 4/4.1. null switches the check
-    # off.
+    # against the published base input price in model_pricing.json. 4 allows haiku, sonnet and
+    # the current opus; it refuses fable and the older opus versions priced at $5 or more.
+    #
+    # ⛔ 0.86.0: THIS VALUE IS NOT READ FROM config.json ANY MORE. Its one source is the plugin's
+    # own setting (the gear in /plugin -> Manage: `max_model_price`, env
+    # CLAUDE_PLUGIN_OPTION_MAX_MODEL_PRICE), the same number the session-model reminder uses
+    # (owner 2026-12-10: 「請將現有的「子代理模型上限」改成也依照這個設定值，兩者維持一致」). A
+    # config.json key is ignored and logged; see option_price() and gate_config(). ADR
+    # Memory/tasks/20261210-212950-session-model-price-reminder D4/D8.
     #
     # ⛔ A NUMBER RATHER THAN A MODEL NAME, and the reason is that a name goes stale while a
     # number does not. `"opus"` meant $15 in 2025 and means $5 now - so a ceiling written as a
@@ -138,7 +144,7 @@ DEFAULTS = {
     # choosing a model rather than meeting it as a refusal afterwards. A rule an agent only
     # ever meets as a refusal is a rule it tries to route around; Tools/Debug/test_guards.py
     # asserts the skill's table and this table have not drifted apart.
-    "max_model_price": 5,
+    "max_model_price": 4,
     # ⭐ OVER THE CEILING (0.70, ADR Memory/tasks/20261006-105702-over-price-ask): "auto" ASKS the
     # owner - a permission prompt with the price in it - when a person can answer, and REFUSES
     # when nobody can: a headless session, or a run the owner declared unattended (see
@@ -477,10 +483,8 @@ def _positive_number(value):
 
 # The keys arithmetic or a comparison is done on. A string or null in any of them raised
 # TypeError inside a decision path, and a decision path that raises prints nothing - an ALLOW.
-# ⚠ NOT `max_model_price`: it has its own parsing in model_refusal() and three decisions of its
-# own that this coercion would silently overturn - a model NAME is accepted where a number was
-# meant, `null` switches the check off, and a mistyped ceiling fails OPEN with a
-# MODEL-PRICE-LIMIT-UNKNOWN log line (test_guards.py case_model_price_limit pins all three).
+# ⚠ NOT `max_model_price`: since 0.86.0 it is the plugin setting, parsed by option_price() (a
+# positive number, anything else -> 4), and gate_config() never takes it from a file.
 NUMERIC_KEYS = ("slot_ttl_min", "approval_ttl_min", "max_slots", "peer_alive_min")
 # ⛔ AND ONE OF THEM MUST BE A WHOLE NUMBER. `max_slots` reaches range() in claim_slot() and
 # release_slot(); 1.5 passes "a number > 0" and range(1.5) is the same TypeError - measured
@@ -490,15 +494,58 @@ NUMERIC_KEYS = ("slot_ttl_min", "approval_ttl_min", "max_slots", "peer_alive_min
 INTEGER_KEYS = ("max_slots",)
 
 
+PRICE_OPTION = "CLAUDE_PLUGIN_OPTION_MAX_MODEL_PRICE"
+PRICE_OPTION_DEFAULT = 4.0
+
+
+def _option_number(raw):
+    """A positive, finite number from the plugin setting's text, or None."""
+    try:
+        v = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if v != v or v in (float("inf"), float("-inf")) or v <= 0:
+        return None
+    return v
+
+
+def option_price(env=None):
+    """(limit, raw) - the model price limit from the plugin setting (0.86.0, ADR D4).
+
+    ⛔ ABSENT, UNREADABLE, ZERO OR NEGATIVE MEAN THE DEFAULT 4 - never "off" and never "everything".
+    0 used to switch the config.json ceiling off; in the new field it has no special meaning
+    (round 1 B2). A large number lifts the limit for every model the table knows, for both checks;
+    a model name the table does not know is still refused (review B, L3-a).
+    """
+    env = os.environ if env is None else env
+    raw = env.get(PRICE_OPTION)
+    v = _option_number(raw)
+    return (PRICE_OPTION_DEFAULT if v is None else v), raw
+
+
 def gate_config(root, sdir):
     cfg = dict(DEFAULTS)
+    stale_price = []
     for path in (os.path.join(sdir, "config.json"),
                  os.path.join(root, ".claude", "dispatch-guard.json")):
         disk = usage.read_json(path, {}) or {}
         for source in (disk, disk.get("dispatch") or {}):
             for k in DEFAULTS:
                 if k in source:
+                    if k == "max_model_price":
+                        stale_price.append(source[k])
+                        continue
                     cfg[k] = source[k]
+    # ⛔ 0.86.0: the model price limit comes from the PLUGIN SETTING only (ADR 20261210-212950 D8).
+    # A config.json value - a number, a model name or null (the old "off") - is ignored, and said.
+    for old in stale_price:
+        log(root, "CONFIG-IGNORED(max_model_price=%r) - set it in the plugin's settings "
+                  "(/plugin -> Manage -> dispatch-guard)" % (old,))
+    cfg["max_model_price"], raw_price = option_price()
+    if raw_price not in (None, "") and cfg["max_model_price"] == PRICE_OPTION_DEFAULT \
+            and _option_number(raw_price) is None:
+        log(root, "CONFIG-IGNORED(plugin max_model_price=%r) using %g"
+            % (raw_price, PRICE_OPTION_DEFAULT))
     for k in NUMERIC_KEYS:
         good = _positive_number(cfg[k])
         if k in INTEGER_KEYS and not isinstance(good, int):
@@ -1348,7 +1395,10 @@ def model_refusal(tool_input, cfg, avail=None, log_to=None, as_ask=False):
     usable = [(fam, price_of(latest)) for fam, latest in family_latest()
               if family_available(fam, avail)]
     narrowed = None
-    if usable and max(p for _f, p in usable) < cw:
+    # ⚠ Only an allowlist narrows (0.86.0). With none, a large ceiling - the documented way to
+    # switch the check off - must not be cut down to the dearest CURRENT family, which would
+    # refuse an older, dearer version (claude-opus-4-1) the owner just switched the check off for.
+    if avail and usable and max(p for _f, p in usable) < cw:
         cw = max(p for _f, p in usable)
         narrowed = next(f for f, p in usable if p == cw)
         if log_to:
@@ -1401,7 +1451,7 @@ def model_refusal(tool_input, cfg, avail=None, log_to=None, as_ask=False):
             "million input tokens%s, and %s is published at $%g - about %.1fx as much of the "
             "same window. Dispatch with `%s` instead, or omit `model` to inherit this "
             "session's model. ⚠ Do not raise the limit yourself: `max_model_price` is the "
-            "owner's setting. ⭐ This is in `dispatch-protocol` too - read it BEFORE choosing a "
+            "owner's setting (the plugin's settings: /plugin -> Manage -> dispatch-guard). ⭐ This is in `dispatch-protocol` too - read it BEFORE choosing a "
             "model rather than after being refused."
             % (label,
                cw,
@@ -1447,7 +1497,7 @@ def model_note(cfg, sdir, avail=None):
         return ""
     rows = [(f, mid) for f, mid in family_latest() if family_available(f, avail)]
     narrowed = None
-    if rows and max(m[mid]["input"] for _f, mid in rows) < cw:
+    if avail and rows and max(m[mid]["input"] for _f, mid in rows) < cw:   # as in model_refusal
         cw = max(m[mid]["input"] for _f, mid in rows)
         narrowed = next(f for f, mid in rows if m[mid]["input"] == cw)
     ok = ["`%s` $%g" % (f, m[mid]["input"]) for f, mid in reversed(rows)
@@ -2637,6 +2687,188 @@ def emit_with(event, own_text, wind, systemMessage=None):
     if not parts:
         return None
     return context_note(event, "\n\n".join(parts), systemMessage=systemMessage)
+
+
+# ⭐ 0.86.0: THE SESSION'S OWN MODEL, CHECKED ONCE PER START (ADR Memory/tasks/
+# 20261210-212950-session-model-price-reminder). Owner 2026-12-10: at a session's start or restart,
+# when its model costs more than the plugin setting `max_model_price`, stop and ask - a reminder,
+# never a hard block; the owner may keep the dearer model.
+# ⛔ NOT AT SessionStart: its payload names no model, and neither does the transcript yet (measured,
+# evidence/01-sessionstart-probe). The first PreToolUse is the earliest point where the transcript
+# names the model AND a decision (a dialog) exists.
+TRANSCRIPT_TAIL = 256 * 1024
+REMIND_SKIP_TOOLS = ("Agent", "Task")
+
+
+def newest_model(transcript_path, tail=TRANSCRIPT_TAIL):
+    """The `message.model` of the NEWEST assistant entry in the transcript's tail, or None.
+
+    ⛔ THE NEWEST, NEVER AN OLDER ONE: on resume the transcript holds the previous run's turns.
+    ⛔ THE TAIL ONLY: a whole-file read took 0.5-2.8 s on transcripts up to 223 MB (round 1 N2),
+    and at the first tool call of a start the entry that issued it is the last line written.
+    """
+    try:
+        with open(transcript_path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - tail))
+            data = f.read()
+    except (OSError, TypeError, ValueError):
+        return None
+    lines = data.split(b"\n")
+    if size > tail:
+        lines = lines[1:]               # the first line of a tail is cut
+    for line in reversed(lines):
+        if b'"assistant"' not in line:
+            continue
+        try:
+            d = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("type") != "assistant":
+            continue
+        if d.get("isSidechain"):
+            continue                    # a sub-agent's turn, not the session's own model
+        m = d.get("message")
+        model = m.get("model") if isinstance(m, dict) else None
+        if isinstance(model, str) and model.strip() and model.strip() != "<synthetic>":
+            return model.strip()
+    return None
+
+
+def model_epoch(sdir, sid):
+    """This start's token, written by SessionStart on startup/resume; `noepoch` when there is none.
+
+    ⭐ ITS OWN FILE, NOT `.start`: that one is rewritten on compact and /clear too (round 1 N3), and
+    the owner asked for start and restart only. ⭐ NO FILE IS NOT "NEVER" (round 2 R2-6): a failed
+    SessionStart or a session started under an older plugin still gets one reminder.
+    """
+    try:
+        with open(state_path(sdir, sid, "model-epoch"), encoding="utf-8") as f:
+            token = re.sub(r"[^0-9A-Za-z-]", "", f.read())[:40]
+    except OSError:
+        token = ""
+    return token or "noepoch"
+
+
+def keep_fresh(*paths):
+    """Touch files still in use, at most once a day, so prune_state's age sweep spares them.
+
+    ⛔ prune_state deletes every state file older than state_keep_days (7), at ANY session's start.
+    The epoch and the marker are written once, so a session running longer than that would lose
+    both and be asked again in the middle of its run (found in the 0.86.0 review).
+    """
+    now = time.time()
+    for p in paths:
+        try:
+            if now - os.path.getmtime(p) > 86400:
+                os.utime(p, None)
+        except OSError:
+            pass
+
+
+def model_reminder(payload, root, sdir, cfg):
+    """None, or {"kind": "ask"|"note", "reason", "context", "screen"} for this PreToolUse.
+
+    Called only at the gate's ALLOW exits (pre_finish), so any refusal or decision the gate makes
+    for its own reasons stands and does not use the reminder up (ADR D5). ⛔ NEVER a deny (D7).
+    ⛔ Never on a dispatch (D9, round 2 R2-1): the slot is taken before the decision, and a Deny
+    there would hold it for slot_ttl_min. ⛔ Never for a sub-agent's own call (`agent_id`).
+    """
+    if payload.get("hook_event_name") != "PreToolUse" or payload.get("agent_id"):
+        return None
+    if payload.get("tool_name") in REMIND_SKIP_TOOLS:
+        return None
+    sid = payload.get("session_id")
+    if not sid:
+        return None
+    mark = state_path(sdir, sid, "model-checked-" + model_epoch(sdir, sid))
+    if os.path.exists(mark):
+        keep_fresh(mark, state_path(sdir, sid, "model-epoch"))
+        return None                     # this start is settled
+    model = newest_model(payload.get("transcript_path"))
+    if not model:
+        return None                     # not known yet: try again at the next call
+
+    def claim():
+        # ⭐ EXCLUSIVE: parallel tool calls at the first check produce ONE dialog (round 1).
+        try:
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            fd = os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, model.encode("utf-8", "replace"))
+            os.close(fd)
+            return True
+        except OSError:
+            return False
+
+    limit = cfg.get("max_model_price", DEFAULTS["max_model_price"])
+    _label, price, _exact = model_price(model)
+    short = str(sid)[:8]
+    if price is None or not isinstance(limit, (int, float)) or isinstance(limit, bool):
+        if not claim():
+            return None
+        log(root, "MODEL-REMIND-UNPRICED model=%r limit=%r sid=%s" % (model, limit, short))
+        line = ("dispatch-guard: this session's model %s is not in the published price table, so "
+                "the model price limit was not checked for it." % model)
+        return {"kind": "note", "context": line, "screen": line}
+    if price <= limit:
+        if claim():
+            log(root, "MODEL-REMIND-OK model=%r $%g <= $%g sid=%s" % (model, price, limit, short))
+        return None
+    if not claim():
+        return None
+    declared = os.path.exists(state_path(sdir, sid, "unattended-declared"))
+    answerable = attended() and not declared and payload.get("permission_mode") != "dontAsk"
+    what = ("this session runs on %s, $%g per million input tokens in the published price table - "
+            "above your model price limit of $%g (plugin settings: /plugin -> Manage -> "
+            "dispatch-guard)" % (model, price, limit))
+    if answerable:
+        log(root, "MODEL-REMIND-ASK model=%r $%g > $%g sid=%s" % (model, price, limit, short))
+        # ⚠ THE DIALOG IS ALSO THIS CALL'S PERMISSION PROMPT (review A, L3-a): say so and name
+        # the tool, so an Allow meant for the model does not run a command nobody looked at.
+        tool = str(payload.get("tool_name") or "tool")[:60]
+        reason = ("dispatch-guard: %s. This dialog is ALSO the permission prompt for the %s call "
+                  "shown with it. Allow = keep this model for this session AND run that call; "
+                  "you are not asked again until the next start. Deny = that call does not run; "
+                  "switch with /model, then tell the agent to continue." % (what, tool))
+        context = ("dispatch-guard asked the owner whether to keep this session's model (%s, $%g "
+                   "per million input tokens, above their limit $%g). If this call was denied, "
+                   "stop, tell the owner they can switch with /model, and do not retry it."
+                   % (model, price, limit))
+        return {"kind": "ask", "reason": reason, "context": context, "screen": None}
+    log(root, "MODEL-REMIND-NOTE model=%r $%g > $%g sid=%s" % (model, price, limit, short))
+    screen = ("dispatch-guard: %s. Nobody can answer a dialog here, so the work continues; switch "
+              "with /model if that was not intended." % what)
+    context = ("dispatch-guard: %s. In your next reply tell the owner this in one sentence and "
+               "that /model switches it; then carry on with the work." % what)
+    return {"kind": "note", "reason": None, "context": context, "screen": screen}
+
+
+def pre_finish(event, payload, root, sdir, cfg, own_text, wind, systemMessage=None):
+    """The ALLOW exits of PreToolUse: emit_with(), plus the session-model reminder when it is due.
+
+    ⛔ WRAPPED: a crash in the reminder must leave the call exactly as emit_with() would have.
+    """
+    r = None
+    if event == "PreToolUse":
+        try:
+            r = model_reminder(payload, root, sdir, cfg)
+        except Exception as exc:
+            log(root, "MODEL-REMIND-FAILED %r" % (exc,))
+    if r and r["kind"] == "ask":
+        parts = [t for t in (own_text, wind, r["context"]) if t]
+        out = {"hookSpecificOutput": {
+            "hookEventName": event, "permissionDecision": "ask",
+            "permissionDecisionReason": r["reason"],
+            "additionalContext": "\n\n".join(parts)}}
+        if systemMessage:
+            out["systemMessage"] = systemMessage
+        print(json.dumps(out, ensure_ascii=False))
+        return
+    if r:
+        own_text = "\n\n".join(t for t in (own_text, r["context"]) if t)
+        systemMessage = " ".join(t for t in (systemMessage, r["screen"]) if t) or None
+    return emit_with(event, own_text, wind, systemMessage=systemMessage)
 
 
 def maybe_auto_arm(root, sdir, cfg, folder, started, session_id=None, cwd=None):
@@ -4224,6 +4456,26 @@ def on_session_start(payload, root, sdir, cfg):
         with open(state_path(sdir, payload.get("session_id"), "start"), "w",
                   encoding="utf-8") as f:
             json.dump({"at": time.time(), "cwd": payload.get("cwd") or ""}, f)
+        # ⭐ 0.86.0: a new start for the session-model reminder - startup and resume only, never
+        # compact or /clear (ADR 20261210-212950 D6). See model_epoch().
+        if payload.get("source") in ("startup", "resume"):
+            with open(state_path(sdir, payload.get("session_id"), "model-epoch"), "w",
+                      encoding="utf-8") as f:
+                f.write("%d-%s" % (int(time.time() * 1000), os.urandom(4).hex()))
+        elif payload.get("source") == "clear":
+            # ⛔ /clear ENDS one session and STARTS another (hooks reference: SessionEnd reason
+            # `clear`), so the id may be new - and a new id with no epoch would take `noepoch`
+            # and ask again (0.86.0 review A, L5-a). It is not a start the owner asked about:
+            # an id with no epoch yet gets one that is already settled. An id that has one is
+            # left alone, so a same-id /clear changes nothing.
+            ep = state_path(sdir, payload.get("session_id"), "model-epoch")
+            if not os.path.exists(ep):
+                token = "%d-%s" % (int(time.time() * 1000), os.urandom(4).hex())
+                with open(ep, "w", encoding="utf-8") as f:
+                    f.write(token)
+                with open(state_path(sdir, payload.get("session_id"),
+                                     "model-checked-" + token), "w", encoding="utf-8") as f:
+                    f.write("clear")
         prune_state(sdir, cfg)
     except OSError:
         pass
@@ -5376,8 +5628,9 @@ def main():
                 if v:
                     # A warning: text for the model, a line for the person, and NO permission
                     # decision - see context_note() for why "allow" would be a free pass.
-                    return emit_with(event, v["model"], wind, systemMessage=v["screen"])
-                return emit_with(event, None, wind)
+                    return pre_finish(event, payload, root, sdir, cfg, v["model"], wind,
+                                      systemMessage=v["screen"])
+                return pre_finish(event, payload, root, sdir, cfg, None, wind)
             else:
                 text = cmd_guards.after_command(payload, ctx)
                 if text or wind:
@@ -5416,10 +5669,11 @@ def main():
             if v and v["kind"] == cmd_guards.DENY:
                 return deny(event, v["model"], systemMessage=v["screen"])
             if v:
-                return emit_with(event, v["model"], wind, systemMessage=v["screen"])
+                return pre_finish(event, payload, root, sdir, cfg, v["model"], wind,
+                                  systemMessage=v["screen"])
         except Exception as exc:
             log(root, "FILE-GUARDS-FAILED %r" % (exc,))
-        return emit_with(event, None, wind)
+        return pre_finish(event, payload, root, sdir, cfg, None, wind)
 
     # ⭐ 0.72.0: a claude-mem memory search, scoped to this project (ADR
     # Memory/tasks/20261007-081315-claude-mem-search-project-scope/ADR.md). ⛔ WRAPPED like the
@@ -5436,7 +5690,9 @@ def main():
     if tool != "Agent":
         # ⛔ THIS RETURN IS WHERE THE INCIDENT WENT. Every Read and every Write of that
         # session arrived here and left again. The gate saw all of them and said nothing.
-        return emit_with(event, None, wind, systemMessage=post_screen)
+        # ⭐ 0.86.0: pre_finish adds the session-model reminder at a PreToolUse; any other event
+        # goes through emit_with unchanged.
+        return pre_finish(event, payload, root, sdir, cfg, None, wind, systemMessage=post_screen)
     if event == "PreToolUse":
         # ⚠ PASSED IN, never recomputed here: wind_down_note() consumes a once-per-level
         # marker, so asking twice would answer once and swallow the note.
@@ -5530,8 +5786,21 @@ def selftest():
         assert cfg3["slot_ttl_min"] == DEFAULTS["slot_ttl_min"], cfg3["slot_ttl_min"]
         assert cfg3["max_slots"] == 4 and type(cfg3["max_slots"]) is int, cfg3["max_slots"]
         assert cfg3["approval_ttl_min"] == DEFAULTS["approval_ttl_min"], cfg3
-        # ⚠ and max_model_price is NOT coerced: the name form is a documented input there.
-        assert cfg3["max_model_price"] == "opus", cfg3["max_model_price"]
+        # ⛔ 0.86.0 (ADR 20261210-212950 D8): max_model_price is NOT read from config.json any more -
+        # the plugin setting is its one source. A config value is ignored and said in the log.
+        _saved_opt = os.environ.pop(PRICE_OPTION, None)
+        try:
+            assert gate_config(root2, sdir3)["max_model_price"] == PRICE_OPTION_DEFAULT
+            for raw, want in ((None, 4.0), ("8", 8.0), (" 2.5 ", 2.5), ("abc", 4.0), ("0", 4.0),
+                              ("-1", 4.0), ("", 4.0), ("nan", 4.0), ("inf", 4.0), ("1000", 1000.0)):
+                env = {} if raw is None else {PRICE_OPTION: raw}
+                assert option_price(env)[0] == want, (raw, option_price(env))
+            os.environ[PRICE_OPTION] = "10"
+            assert gate_config(root2, sdir3)["max_model_price"] == 10.0
+        finally:
+            os.environ.pop(PRICE_OPTION, None)
+            if _saved_opt is not None:
+                os.environ[PRICE_OPTION] = _saved_opt
         for k in NUMERIC_KEYS:
             assert cfg3[k] * 60 > 0                    # the arithmetic the gate does on them
         list(range(cfg3["max_slots"]))                 # release_slot() iterates it: int only
@@ -5539,6 +5808,7 @@ def selftest():
             said = fh.read()
         assert "CONFIG-IGNORED(slot_ttl_min='abc')" in said, said
         assert "CONFIG-IGNORED(max_slots=" not in said, "a parseable string was reported"
+        assert "CONFIG-IGNORED(max_model_price='opus')" in said, "a config ceiling was not reported"
         for bad in (True, False, -5, 0, [30], {"a": 1}, float("nan"), "", "1e", None,
                     "inf", "1e999", float("inf"), "-inf", "nan"):
             assert _positive_number(bad) is None, bad
@@ -5631,14 +5901,17 @@ def selftest():
         assert model_refusal({"model": "fable"}, {"max_model_price": "opus"}), "name form"
         assert not model_refusal({"model": "opus"}, {"max_model_price": "opus"}), "name form"
         # ⚠ A bare family alias is priced as the model it actually resolves to, so `opus` is
-        # claude-opus-5 at $5 - not as the most expensive opus that ever existed.
-        assert model_price("opus") == ("claude-opus-5", 5, True), model_price("opus")
+        # claude-opus-5-5 at $4 (seed refreshed 2026-12-10, 0.86.0) - not as the most expensive
+        # opus that ever existed. ⛔ Pinned, because a machine on a stale seed asked about every
+        # opus session at the default limit of 4 (ADR 20261210-212950 round 1 B1).
+        assert model_price("opus") == ("claude-opus-5-5", 4, True), model_price("opus")
+        assert model_price("claude-opus-5") == ("claude-opus-5", 5, True), model_price("claude-opus-5")
         # ⚠ The published page names it "Claude Opus 4", so the ID is `claude-opus-4` and it
         # matches `claude-opus-4-0` as a prefix. Still $15, which is the number that matters.
         assert model_price("claude-opus-4-0") == ("claude-opus-4", 15, True), \
             model_price("claude-opus-4-0")
         # ...and an unseen version in a known family resolves, but is marked as an assumption.
-        assert model_price("claude-opus-6") == ("claude-opus-5", 5, False)
+        assert model_price("claude-opus-6") == ("claude-opus-5-5", 4, False)
         # ⭐ THE NUMBERS COME FROM THE FILE. Pinned against model_pricing directly, so a table
         # that silently stopped loading cannot leave these assertions passing on stale
         # constants somebody re-typed into this module.
@@ -5646,7 +5919,8 @@ def selftest():
         assert _doc and _doc.get("source"), "no price table loaded: %s" % (_where,)
         assert price_of("claude-opus-5") == _doc["models"]["claude-opus-5"]["input"]
         # ⚠ The one row the old hand-typed table had WRONG. It said $1; the page says $0.80.
-        assert price_of("claude-3-5-haiku") == 0.8, price_of("claude-3-5-haiku")
+        # (0.86.0: the page stopped listing it in the 2026-12-10 seed, so it is checked only while present.)
+        assert price_of("claude-3-5-haiku") in (0.8, None), price_of("claude-3-5-haiku")
         assert not model_refusal({"model": "fable"}, {"max_model_price": None}), "null must be off"
         assert not model_refusal({"model": "fable"}, {"max_model_price": "typo"}), "typo opens"
         assert not model_refusal({"model": "fable"}, {"max_model_price": 0}), "0 must be off"
@@ -5716,7 +5990,8 @@ def selftest():
         # about a price - and the ask names the fallback, because the same text is the tool
         # error where nobody can answer.
         ask = model_refusal({"model": "fable"}, ceil, as_ask=True)
-        assert ask and "ALLOW = this one dispatch" in ask and "$10" in ask and "$5" in ask \
+        _fp = price_of(model_price("fable")[0])
+        assert ask and "ALLOW = this one dispatch" in ask and ("$%g" % _fp) in ask and "$5" in ask \
             and "`opus`" in ask and "tool ERROR" in ask, ask
         assert model_refusal({"model": "opus"}, ceil, as_ask=True) is None
         # (3) MODEL-APPROVED: the owner's name is PRICED and then used as the ceiling - "at or
@@ -5749,8 +6024,9 @@ def selftest():
         approve("owner 2026-10-06: 模型 fable for this task")
         assert model_approval(aroot, acfg, cutoff, afolder, {"model": "fable"}, log_to=aroot)
         # ⚠ The family, not the version: this selftest runs on whichever table is loaded.
-        assert re.search(r"MODEL-APPROVAL-USED model=claude-fable-5\S* \$10 "
-                         r"approved=claude-fable-5\S* \$10 age=\d+min", alog()), alog()[-400:]
+        # (0.86.0: the price is read from the table too - fable was $10 on the old seed, $8 now.)
+        assert re.search(r"MODEL-APPROVAL-USED model=claude-fable-5\S* \$\d+ "
+                         r"approved=claude-fable-5\S* \$\d+ age=\d+min", alog()), alog()[-400:]
         assert model_approval(aroot, acfg, cutoff, afolder, {"model": "opus"}), \
             "a model priced below the approved one must pass"
         assert not model_approval(aroot, acfg, cutoff, afolder, {"model": "claude-opus-4-0"},

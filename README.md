@@ -66,7 +66,8 @@ skill 是模型看了描述之後**自己決定**要不要用；文件是模型*
 | ⚠ 有更舊的 commit 沒推，會提醒 | 只提醒，不拒絕 |
 | ⚠ 子 agent 回來了，但**它的提示詞要求的檔案沒有出現** | `guard_agent_report_file`。摘要照樣回來、而且看起來很正常；檔案不存在看起來不正常 |
 | ⚠ **唯讀的 `subagent_type`** 配上一份叫它建立檔案的提示詞 | 同一個開關，派工前就警告。⭐ 不認識的型別什麼都不說 |
-| ⭐ **模型太貴**的子代理派工：有人在就**跳確認框問你**，沒人在（headless、或你宣告無人職守）就**拒絕**，任務資料夾有你寫的 `MODEL-APPROVED` 就直接放行 | `max_model_price`，預設 **5**（每百萬輸入 token 美元）；`over_price` auto／ask／deny（0.70） |
+| ⭐ **模型太貴**的子代理派工：有人在就**跳確認框問你**，沒人在（headless、或你宣告無人職守）就**拒絕**，任務資料夾有你寫的 `MODEL-APPROVED` 就直接放行 | `max_model_price`，預設 **4**（每百萬輸入 token 美元）—— 0.86.0 起是**外掛設定**（`/plugin` → Manage → dispatch-guard 的齒輪），`config.json` 裡的不再讀；`over_price` auto／ask／deny（0.70） |
+| ⭐ **這個 session 自己的模型太貴**：開始或續接後的第一個工具呼叫，**跳確認框問你一次**要不要繼續用（允許＝這次照用；不允許＝停下來，用 `/model` 換）；沒人能回答時只在畫面和對話裡留一段說明，**絕不擋** | 同一個 `max_model_price`（0.86.0）。壓縮（compact）和 `/clear` 不算重新開始。這個確認框同時也是那一個工具呼叫的許可提示，框裡會寫出是哪一個工具。設一個很大的數字（例如 1000）＝價格表認得的模型都不設上限；價格表不認得的模型名稱仍會被拒絕 |
 | ⛔ 拒絕**改寫一個自己宣告只能追加的檔案** —— `Write`、`Edit`、shell 一律 | `guard_append_only`（0.63.0）。第一個標題含 `append-only`，或帶 `<!-- append-only -->`。追加（`>>`、`tee -a`、接在最後一行之後的 Edit）放行 |
 | ⭐ 這個 repo 裡有**另一個活著的 session**、而你沒載入 `cowork`，第一次寫入或 commit **拒絕一次** | `guard_cowork_first`、`peer_alive_min`（15 分鐘）。只是提醒，一個 session 一次 |
 | ⛔ 工作階段**被重開後沒有重新報到**，第一次寫入或 commit **拒絕一次**（有人在、而且 repo 裡有別的活 session 或用過 `cowork`） | `guard_wake_checkin`（0.78.0）。報到＝寫進協作板、帶有自己 session id 的內容；寫了就放行，已經是最新的重試一次也放行 |
@@ -180,9 +181,11 @@ sh "$p/hooks/run.sh" "$p/install.py" --status
 以及 VS Code 的 `task.allowAutomaticTasks`（那個「你來不及按」的通知就不會出現了）。
 最後一行 `--status` 是驗收 —— `OVERALL` 那行說 live 就是好了。
 
-⚠ `claude plugin install` 會印一行 `1 userConfig option not yet set — run /plugin configure …`：
-那個選項是 `announce_unattended_work`（每個 session 開場提醒載入 unattended-work，預設開）。
-不設就是預設值，這一行可以不理；要關，見「**不想每次 session 都被提醒？**」。
+⚠ `claude plugin install` 可能印一行 `… userConfig option(s) not yet set — run /plugin configure …`：
+選項有兩個 —— `announce_unattended_work`（每個 session 開場提醒載入 unattended-work，預設開）和
+`max_model_price`（模型價格上限，每百萬輸入 token 美元，預設 4；子代理的模型和 session 自己的模型都用它）。
+不設就是預設值，這一行可以不理；要關提醒，見「**不想每次 session 都被提醒？**」；要改價格上限，
+在 `/plugin` → Manage → dispatch-guard 的齒輪裡改。
 
 ⚠ 然後**開一個新的 Claude session**（hook 在 session 開始才載入），**再開 VS Code**。
 
@@ -669,7 +672,7 @@ claude plugin marketplace remove dispatch-guard
 
 ⚠ **順序是先第 1 步再第 2 步。** 反過來的話，`--uninstall` 需要的那些檔案已經沒了。
 
-⚠ `claude plugin uninstall` 會把你設過的外掛選項（`pluginConfigs` 裡的 `announce_unattended_work`）一起刪掉，
+⚠ `claude plugin uninstall` 會把你設過的外掛選項（`pluginConfigs` 裡的 `announce_unattended_work`、`max_model_price`）一起刪掉，
 重裝後要再設一次（macOS 實測 2026-10-15）。
 
 ### 3. 它不會替你刪的東西
@@ -1943,7 +1946,8 @@ one are byte-identical on screen. Each has its own switch; all default to on.
 | ⚠ reports unpushed commits older than the one just made | advisory, never a refusal |
 | ⚠ a sub-agent returned, but **the file its prompt demanded never appeared** | `guard_agent_report_file`. The summary still comes back and still looks normal; a missing file does not |
 | ⚠ a **read-only `subagent_type`** paired with a prompt that tells it to create a file | same switch, warned before it runs. ⭐ An unknown type says nothing at all |
-| ⭐ a sub-agent whose model **costs too much**: **asks you** (a permission dialog) when a person can answer, **refuses** when nobody can (headless, or a run you declared unattended), and lets it through when your `MODEL-APPROVED` is in the task folder | `max_model_price`, default **5** ($/M input tokens); `over_price` auto / ask / deny (0.70) |
+| ⭐ a sub-agent whose model **costs too much**: **asks you** (a permission dialog) when a person can answer, **refuses** when nobody can (headless, or a run you declared unattended), and lets it through when your `MODEL-APPROVED` is in the task folder | `max_model_price`, default **4** ($/M input tokens) — since 0.86.0 a **plugin setting** (`/plugin` → Manage → dispatch-guard's gear); the `config.json` key is no longer read; `over_price` auto / ask / deny (0.70) |
+| ⭐ **the session's own model costs too much**: at the first tool call after a start or resume it **asks you once** whether to keep it (Allow = keep it this time; Deny = stop and switch with `/model`); where nobody can answer, it leaves a note on screen and in the conversation and **never blocks** | the same `max_model_price` (0.86.0). A compaction or `/clear` is not a new start. The dialog is also the permission prompt for the tool call it appears on, and names that tool. A large number (1000, say) lifts the limit for every model the price table knows; a model name the table does not know is still refused |
 | ⛔ refuses a **rewrite of a file that declares itself append-only** — `Write`, `Edit` and the shell alike | `guard_append_only` (0.63.0). First heading contains `append-only`, or the file carries `<!-- append-only -->`. Appends (`>>`, `tee -a`, an Edit after the last line) pass |
 | ⭐ **another live session in this repository** and `cowork` not loaded: the first write or commit is refused **once** | `guard_cowork_first`, `peer_alive_min` (15 min). A nag, once per session |
 | ⛔ a session **resumed without re-checking-in**: the first write or commit is refused **once** (attended, with a live peer or `cowork` used) | `guard_wake_checkin` (0.78.0). A check-in is a board write carrying its own session id; that write passes, and a retry passes when it is already current |
@@ -2049,10 +2053,12 @@ sh "$p/hooks/run.sh" "$p/install.py" --status
 `Claude Usage Watcher` task, and VS Code's `task.allowAutomaticTasks` — so the notification you
 have to catch never appears. The last line is the check: `OVERALL` says live and you are done.
 
-⚠ `claude plugin install` prints `1 userConfig option not yet set — run /plugin configure …`: that
-option is `announce_unattended_work` (remind every session to load unattended-work, on by default).
-Unset means the default, so the line can be ignored; to turn it off, see "**Do not want the
-reminder every session?**".
+⚠ `claude plugin install` may print `… userConfig option(s) not yet set — run /plugin configure …`.
+There are two options: `announce_unattended_work` (remind every session to load unattended-work, on
+by default) and `max_model_price` (the model price limit in $ per million input tokens, default 4,
+used for sub-agents' models and for the session's own model). Unset means the default, so the line
+can be ignored; to turn the reminder off, see "**Do not want the reminder every session?**"; to
+change the price limit, use the gear: `/plugin` → Manage → dispatch-guard.
 
 ⚠ Then **open a NEW Claude session** (a plugin's hooks load at session start), **then** VS Code.
 
@@ -2565,7 +2571,7 @@ claude plugin marketplace remove dispatch-guard
 
 ⚠ **Step 1 before step 2.** The other way round, the files `--uninstall` needs are already gone.
 
-⚠ `claude plugin uninstall` deletes the plugin options you set (`announce_unattended_work` under
+⚠ `claude plugin uninstall` deletes the plugin options you set (`announce_unattended_work` and `max_model_price` under
 `pluginConfigs`) along with it; set them again after a reinstall (measured on macOS 2026-10-15).
 
 ### 3. What it will not delete for you

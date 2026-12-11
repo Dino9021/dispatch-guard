@@ -1774,7 +1774,14 @@ def case_model_price_limit(gate, sdir, root):
         os.makedirs(cfgdir, exist_ok=True)
         cfgfile = os.path.join(cfgdir, "dispatch-guard.json")
         with open(cfgfile, "w", encoding="utf-8") as f:
-            json.dump({"dispatch": dict({"max_model_price": ceiling}, **(extra or {}))}, f)
+            json.dump({"dispatch": dict(extra or {})}, f)
+        # ⭐ 0.86.0 (ADR 20261210-212950): the ceiling is the plugin setting, which reaches the
+        # hook as this environment variable - config.json's max_model_price is ignored.
+        old = os.environ.get(gate.PRICE_OPTION)
+        if ceiling is None:
+            os.environ.pop(gate.PRICE_OPTION, None)
+        else:
+            os.environ[gate.PRICE_OPTION] = str(ceiling)
         uid[0] += 1
         try:
             return run_gate(gate, {"hook_event_name": "PreToolUse", "tool_name": "Agent",
@@ -1783,6 +1790,10 @@ def case_model_price_limit(gate, sdir, root):
                                    "tool_input": ti})
         finally:
             os.remove(cfgfile)
+            if old is None:
+                os.environ.pop(gate.PRICE_OPTION, None)
+            else:
+                os.environ[gate.PRICE_OPTION] = old
 
     slot = gate.state_path(sdir, sid, "slot0")
 
@@ -1791,8 +1802,8 @@ def case_model_price_limit(gate, sdir, root):
         if os.path.exists(slot):
             os.remove(slot)
 
-    def refused(model, ceiling=5):
-        r = dispatch(model, ceiling)
+    def refused(model, ceiling=5, extra=None):
+        r = dispatch(model, ceiling, extra)
         free_slot()
         return "sub-agent model" in reason(r)
 
@@ -1807,7 +1818,9 @@ def case_model_price_limit(gate, sdir, root):
     # approved dispatch is a gated one; and the slot is held, marked `asked`.
     assert decision(r) == "ask", r
     assert "`opus`" in reason(r), "the ask must name the level below: %r" % (reason(r),)
-    assert "$10" in reason(r) and "$5" in reason(r), "it should quote the published prices"
+    _fp = gate.price_of(gate.model_price("fable")[0])   # the table's price, not a typed-in one
+    assert ("$%g" % _fp) in reason(r) and "$5" in reason(r), \
+        "it should quote the published prices: %r" % (reason(r),)
     assert "tool ERROR" in reason(r), "the same text is the tool error where nobody can answer"
     assert hso(r).get("updatedInput", {}).get("prompt", "").startswith("<<< SUB-TASK PROTOCOL"), \
         hso(r).get("updatedInput", {}).get("prompt", "")[:80]
@@ -1931,23 +1944,51 @@ def case_model_price_limit(gate, sdir, root):
     assert refused("opus", ceiling=2), "an opus dispatch passed a $2 limit"
     assert "`sonnet`" in reason(dispatch("opus", ceiling=2))
     assert not refused("sonnet", ceiling=2)
-    # ⚠ A model NAME is still accepted where a number was meant - it is what a hand types.
-    assert refused("fable", ceiling="opus"), "the name form stopped working"
-    assert not refused("opus", ceiling="opus"), "the name form refused its own model"
+    # ⚠ 0.86.0: the setting is the plugin's NUMBER field, so a model name there is not a
+    # ceiling any more - it is an invalid value, and an invalid value is the default 4.
+    before = len(gitlog(root))
+    assert refused("fable", ceiling="opus"), "a name in the number field let fable through"
+    assert not refused("opus", ceiling="opus"), "opus is at the default ceiling and was refused"
+    assert "CONFIG-IGNORED(plugin max_model_price='opus')" in gitlog(root)[before:], \
+        gitlog(root)[-300:]
 
     # ⚠ An unrecognised family is refused - the safe direction for a cost guard, and the one
     # place this deliberately disagrees with the harness's own function.
     assert refused("gpt-5-turbo"), "an unknown model must not pass a cost ceiling"
     assert "does not recognise" in reason(dispatch("gpt-5-turbo"))
 
-    # ⛔ ...but a ceiling the OWNER mistyped fails OPEN. Refusing every dispatch over a typo
-    # in a config file is how a guard gets the whole plugin uninstalled.
-    assert not refused("fable", ceiling="bananas"), "a mistyped limit refused a dispatch"
-    assert "MODEL-PRICE-LIMIT-UNKNOWN" in gitlog(root), gitlog(root)[-300:]
-    # null switches the check off entirely - and says so, like every other off switch here.
-    before = len(gitlog(root))
-    assert not refused("fable", ceiling=None), "the null limit still refused"
-    assert "MODEL-PRICE-LIMIT-OFF" in gitlog(root)[before:], gitlog(root)[-300:]
+    # ⛔ ...and a ceiling the OWNER mistyped falls back to the DEFAULT, not to "refuse
+    # everything" (0.86.0, ADR 20261210-212950 D4): a typo can no longer take every dispatch
+    # down, and it no longer switches the check off either. 0 and negatives are typos too.
+    for typo in ("bananas", "0", "-3", ""):
+        before = len(gitlog(root))
+        assert refused("fable", ceiling=typo), "a mistyped limit %r let fable through" % typo
+        assert not refused("sonnet", ceiling=typo), "a mistyped limit %r refused sonnet" % typo
+        if typo:
+            assert "CONFIG-IGNORED(plugin max_model_price=%r)" % typo in gitlog(root)[before:], \
+                gitlog(root)[-300:]
+    # No setting at all is the default too.
+    assert refused("fable", ceiling=None) and not refused("opus", ceiling=None), \
+        "an absent setting is not the default ceiling"
+    # ⭐ The old opus versions are dearer than the default ($5 > $4) - round 1 B1, said out loud.
+    assert refused("claude-opus-4-8", ceiling=None), "claude-opus-4-8 passed the default $4"
+    assert not refused("fable", ceiling="10"), "a $10 setting refused fable"
+    # ⛔ A config.json value is IGNORED - null included, which used to switch the check off.
+    for stale in (None, 100, "fable"):
+        before = len(gitlog(root))
+        assert refused("fable", ceiling=None, extra={"max_model_price": stale}), \
+            "config.json max_model_price=%r still moved the ceiling" % (stale,)
+        assert "CONFIG-IGNORED(max_model_price=%r)" % (stale,) in gitlog(root)[before:], \
+            gitlog(root)[-300:]
+    # ⭐ The way to switch it off is a large number - which switches off BOTH the sub-agent
+    # ceiling and the session-model reminder (the setting's own description says so).
+    assert not refused("fable", ceiling=1000), "a 1000 limit still refused fable"
+    assert not refused("claude-opus-4-1", ceiling=1000), "a 1000 limit still refused old opus"
+    # ⚠ ...but it is NOT "off" (review B, L3-a): a name the table does not know is still
+    # refused, and the docs say exactly that.
+    assert refused("claude-newfamily-1", ceiling=1000), "an unknown model passed a 1000 limit"
+    note = gate.model_note({"max_model_price": 1000}, sdir)
+    assert "narrowed" not in note and "$1000" in note, note
 
     # ⛔ AND THE ALLOWLIST IS READ FROM A REAL FILE, not injected. The gate's own selftest
     # passes `avail=` straight into model_refusal, which tests the decision and NOT the
@@ -3091,6 +3132,223 @@ def case_burn_figure_never_winds_down():
     print("ok - the burn figure sizes the next block and winds nobody down, in both languages")
 
 
+def case_session_model_reminder(gate, sdir, root):
+    """⭐ 0.86.0: the session's OWN model, checked once per start (ADR 20261210-212950).
+
+    Driven through main() like every other case: a PreToolUse with a real transcript file, and
+    the JSON that comes back. Mutation-checked: a copy of the gate with the marker write removed
+    must ask on the SECOND call too, or this case is not testing the marker.
+    """
+    import types
+    tdir = os.path.join(root, "..", "transcripts")
+    os.makedirs(tdir, exist_ok=True)
+    fable = gate.model_price("fable")[0]
+    fable_price = gate.price_of(fable)
+    env_keys = (gate.PRICE_OPTION, "CLAUDE_CODE_SESSION_ATTENDED")
+    saved = dict((k, os.environ.get(k)) for k in env_keys)
+    for k in env_keys:
+        os.environ.pop(k, None)              # attended, and the setting absent (= 4)
+
+    def transcript(sid, *models):
+        path = os.path.join(tdir, sid + ".jsonl")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
+            for m in models:
+                f.write(json.dumps({"type": "assistant",
+                                    "message": {"model": m, "content": []}}) + "\n")
+        return path
+
+    def call(g, sid, tool="Glob", **extra):
+        stamp_session(g, sdir, sid)
+        p = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": root,
+             "session_id": sid, "transcript_path": os.path.join(tdir, sid + ".jsonl"),
+             "tool_input": {"pattern": "*.md"}}
+        p.update(extra)
+        return run_gate(g, p)
+
+    def marks(sid):
+        d = os.path.join(sdir, "state")
+        return [n for n in os.listdir(d) if n.startswith(sid + ".model-checked-")]
+
+    def screen(r):
+        return (r or {}).get("systemMessage", "") if isinstance(r, dict) else ""
+
+    try:
+        # ⭐ Over the limit: asked ONCE, with the table's price and the way out in the dialog.
+        transcript("m-over", fable)
+        r = call(gate, "m-over")
+        assert decision(r) == "ask", r
+        assert fable in reason(r) and ("$%g" % fable_price) in reason(r) and "$4" in reason(r), \
+            reason(r)
+        assert "/model" in reason(r) and "/plugin" in reason(r), reason(r)
+        assert "ALSO the permission prompt for the Glob call" in reason(r), \
+            "the dialog must say it also approves the call it rides on: %r" % (reason(r),)
+        assert "MODEL-REMIND-ASK" in gitlog(root), gitlog(root)[-300:]
+        assert marks("m-over") == ["m-over.model-checked-noepoch"], marks("m-over")
+        r = call(gate, "m-over")
+        assert decision(r) is None, "asked twice in one start: %r" % (r,)
+        # ⛔ A session older than state_keep_days must not lose its settled start to the age
+        # sweep: a call refreshes the marker and the epoch file once they are a day old.
+        old = time.time() - 2 * 86400
+        held = [os.path.join(sdir, "state", "m-over.model-checked-noepoch")]
+        for path in held:
+            os.utime(path, (old, old))
+        assert decision(call(gate, "m-over")) is None
+        assert all(time.time() - os.path.getmtime(p) < 3600 for p in held), \
+            "a settled marker in use was not refreshed - the 7-day sweep would delete it"
+
+        # ⛔ MUTATION: the same gate with the marker write removed must ask AGAIN.
+        with open(repo_path("hooks", "dispatch_gate.py"), encoding="utf-8") as f:
+            src = f.read()
+        cut = ("            fd = os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY)\n"
+               "            os.write(fd, model.encode(\"utf-8\", \"replace\"))\n"
+               "            os.close(fd)\n")
+        assert src.count(cut) == 1, "the mutation no longer matches the marker write"
+        mutant = types.ModuleType("dispatch_gate_mutant")
+        mutant.__file__ = repo_path("hooks", "dispatch_gate.py")
+        exec(compile(src.replace(cut, ""), mutant.__file__, "exec"), mutant.__dict__)
+        mutant.keep_clock_running = lambda _sdir: False
+        transcript("m-mut", fable)
+        assert decision(call(mutant, "m-mut")) == "ask"
+        assert decision(call(mutant, "m-mut")) == "ask", \
+            "the mutant stopped asking: the marker is not what ends the reminder"
+
+        # A new start (resume) asks again; compact and /clear do not make a new start.
+        run_gate(gate, {"hook_event_name": "SessionStart", "cwd": root,
+                        "session_id": "m-over", "source": "resume"})
+        assert os.path.exists(gate.state_path(sdir, "m-over", "model-epoch"))
+        assert decision(call(gate, "m-over")) == "ask", "a resume was not a new start"
+        assert decision(call(gate, "m-over")) is None
+        epoch = gate.state_path(sdir, "m-over", "model-epoch")
+        os.utime(epoch, (old, old))
+        assert decision(call(gate, "m-over")) is None
+        assert time.time() - os.path.getmtime(epoch) < 3600, "the epoch file was not refreshed"
+        with open(epoch, encoding="utf-8") as f:
+            before_epoch = f.read()
+        for source in ("compact", "clear"):
+            run_gate(gate, {"hook_event_name": "SessionStart", "cwd": root,
+                            "session_id": "m-over", "source": source})
+            assert decision(call(gate, "m-over")) is None, "%s asked again" % source
+            with open(epoch, encoding="utf-8") as f:
+                assert f.read() == before_epoch, "%s replaced an existing epoch" % source
+        # ⛔ /clear may hand out a NEW session id (review A, L5-a): that is not a start either.
+        transcript("m-cleared", fable)
+        run_gate(gate, {"hook_event_name": "SessionStart", "cwd": root,
+                        "session_id": "m-cleared", "source": "clear"})
+        assert decision(call(gate, "m-cleared")) is None, "a /clear with a new id asked again"
+        # ...while a new id that STARTS (no SessionStart seen at all) is still asked once.
+        transcript("m-nostart", fable)
+        assert decision(call(gate, "m-nostart")) == "ask", "a session with no epoch was never asked"
+
+        # ⭐ ONE DEFAULT, THREE PLACES: the plugin's setting, the gate's fallback and DEFAULTS.
+        with open(repo_path(".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            shipped = json.load(f)["userConfig"]["max_model_price"]
+        assert shipped["type"] == "number", shipped
+        assert shipped["default"] == gate.PRICE_OPTION_DEFAULT == gate.DEFAULTS["max_model_price"], \
+            (shipped["default"], gate.PRICE_OPTION_DEFAULT, gate.DEFAULTS["max_model_price"])
+
+        # At or under the limit: nothing, and settled for this start.
+        transcript("m-ok", "claude-opus-5-5")
+        assert gate.model_price("opus")[1] == 4, gate.model_price("opus")
+        r = call(gate, "m-ok")
+        assert decision(r) is None and not screen(r), r
+        assert "MODEL-REMIND-OK model='claude-opus-5-5'" in gitlog(root), gitlog(root)[-300:]
+        assert marks("m-ok"), "an under-limit check was not settled"
+        # ⭐ The setting moves the line: 10 lets fable through.
+        os.environ[gate.PRICE_OPTION] = "10"
+        transcript("m-ten", fable)
+        assert decision(call(gate, "m-ten")) is None, "a $10 limit asked about fable"
+        os.environ.pop(gate.PRICE_OPTION, None)
+
+        # ⛔ The NEWEST entry decides: a resumed transcript holds the earlier run's model.
+        transcript("m-new", fable, "claude-haiku-5-5")
+        assert decision(call(gate, "m-new")) is None, "an older entry's model was used"
+
+        # ⛔ A sub-agent's turn in the main transcript (isSidechain) is not the session's model.
+        path = transcript("m-side", "claude-haiku-5-5")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "isSidechain": True,
+                                "message": {"model": fable, "content": []}}) + "\n")
+        assert decision(call(gate, "m-side")) is None, "a sub-agent's model was read as the session's"
+
+        # No model in the transcript yet: nothing, and NOT settled - the next call tries again.
+        transcript("m-none")
+        assert decision(call(gate, "m-none")) is None and not marks("m-none")
+
+        # ⛔ Never for a sub-agent's own call, and never on a dispatch (D9).
+        transcript("m-sub", fable)
+        assert decision(call(gate, "m-sub", agent_id="a1")) is None and not marks("m-sub")
+        transcript("m-agent", fable)
+        stamp_session(gate, sdir, "m-agent")
+        r = run_gate(gate, {"hook_event_name": "PreToolUse", "tool_name": "Agent", "cwd": root,
+                            "session_id": "m-agent",
+                            "transcript_path": os.path.join(tdir, "m-agent.jsonl"),
+                            "tool_input": {"prompt": "x", "description": "d"}})
+        assert "session runs on" not in reason(r) and not marks("m-agent"), r
+        slot = gate.state_path(sdir, "m-agent", "slot0")
+        if os.path.exists(slot):
+            os.remove(slot)
+
+        # ⛔ Another decision of the gate's on the same call stands, and does not use it up.
+        transcript("m-deny", fable)
+        stamp_session(gate, sdir, "m-deny")
+        r = run_gate(gate, bash(root, "git add -A", sid="m-deny"))
+        assert decision(r) == "deny" and "session runs on" not in reason(r), r
+        assert not marks("m-deny"), "a refused call used the reminder up"
+
+        # Nobody can answer -> a note on screen and to the model, the call goes on.
+        for sid, extra, envv, declared in (("m-dont", {"permission_mode": "dontAsk"}, None, False),
+                                           ("m-head", {}, "0", False),
+                                           ("m-decl", {}, None, True)):
+            transcript(sid, fable)
+            if envv is not None:
+                os.environ["CLAUDE_CODE_SESSION_ATTENDED"] = envv
+            if declared:
+                with open(gate.state_path(sdir, sid, "unattended-declared"), "w") as f:
+                    f.write("1")
+            r = call(gate, sid, **extra)
+            os.environ.pop("CLAUDE_CODE_SESSION_ATTENDED", None)
+            assert decision(r) is None, "%s: %r" % (sid, r)
+            assert "Nobody can answer" in screen(r), "%s: %r" % (sid, r)
+            assert "/model" in hso(r).get("additionalContext", ""), "%s: %r" % (sid, r)
+            assert "MODEL-REMIND-NOTE" in gitlog(root)[-2000:], gitlog(root)[-300:]
+
+        # A model the table cannot price: one line, never a dialog, once.
+        transcript("m-unk", "gpt-9-turbo")
+        r = call(gate, "m-unk")
+        assert decision(r) is None and "not in the published price table" in screen(r), r
+        assert not screen(call(gate, "m-unk")), "the unpriced line came twice"
+
+        # ⛔ Two parallel calls at the first check: the exclusive create lets ONE through. The
+        # race is forced by hiding the marker from the cheap exists() check.
+        transcript("m-race", fable)
+        assert decision(call(gate, "m-race")) == "ask"
+        real_exists = gate.os.path.exists
+        gate.os.path.exists = lambda p: (False if ".model-checked-" in str(p)
+                                         else real_exists(p))
+        try:
+            assert decision(call(gate, "m-race")) is None, "the second racer asked too"
+        finally:
+            gate.os.path.exists = real_exists
+
+        # ⭐ A crash in the reminder leaves the call exactly as it was, and says so.
+        real = gate.model_reminder
+        gate.model_reminder = lambda *a: 1 / 0
+        try:
+            assert decision(call(gate, "m-crash")) is None
+            assert "MODEL-REMIND-FAILED" in gitlog(root)[-600:], gitlog(root)[-300:]
+        finally:
+            gate.model_reminder = real
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("ok - session model: asked once per start, resume asks again, compact does not, "
+          "notes where nobody answers, never a dispatch or sub-agent, mutation-checked")
+
+
 def main():
     fresh_scratch()
     case_selftests_never_read_the_terminal()
@@ -3132,6 +3390,7 @@ def main():
         case_auto_arm(gate, sdir, root)
         case_arm_on_stop(gate, sdir, root)
         case_model_price_limit(gate, sdir, root)
+        case_session_model_reminder(gate, sdir, root)
         case_session_cwd_is_recorded(gate, sdir, root)
         case_wind_down_on_every_tool(gate, sdir, root)
         case_agent_report_file(gate, sdir, root)

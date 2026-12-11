@@ -282,7 +282,7 @@ def main():
         # the example by hand would pin a key that does nothing and then wonder why the
         # setting they wrote has no effect.
         for dead in ("keep_history", "token_usage_history", "limits_file", "model_ceiling",
-                     "require_skills"):
+                     "require_skills", "max_model_price"):
             assert dead not in example, "the example still offers the retired key %r" % dead
             assert dead not in (example.get("dispatch") or {}), \
                 "the example still offers the retired key dispatch.%r" % dead

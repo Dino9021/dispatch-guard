@@ -1,7 +1,7 @@
 {
   "name": "dispatch-guard",
   "description": "Enforces a sub-task dispatch protocol and brakes on usage limits. One sub-task at a time unless the owner approves a count; the plan and every sub-task prompt land on disk before any dispatch; and dispatching is refused outright once the usage window is nearly spent. Also ships the unattended-work skill (how to work for a long stretch with nobody watching) and the cowork skill (several sessions sharing one working tree for one owner), two of whose rules the hook enforces: an append-only record may only grow, and a session sharing a tree with a live peer loads the skill before it writes. And the browser skill: numbered, claimed, labelled Chrome browsers for agents. Needs Claude Code 2.0.56 or later: earlier builds do not know the PostToolUseFailure event this plugin subscribes to, and one unknown event silences every hook of the plugin.",
-  "version": "0.85.1",
+  "version": "0.86.0",
   "license": "MIT",
   "author": {
     "name": "Dino9021"
@@ -22,6 +22,13 @@
       "title": "Remind every session to load the unattended-work skill",
       "description": "On by default. Turn it off to keep the skill installed but invoke it yourself. It cannot disable the hook - a plugin's hooks always fire - so what it switches off is what the hook PRINTS. It switches off ONLY the SessionStart reminder (0.70.1): a run the owner declares unattended (unattended_words) still asks for the skill, and require_unattended_work still applies.",
       "default": true
+    },
+    "max_model_price": {
+      "type": "number",
+      "title": "Model price limit (US$ per million input tokens)",
+      "description": "Default 4. One number for two checks: a sub-agent whose model costs more is refused, or put to you as a dialog; and at the first tool call after a session starts or resumes, a session whose OWN model costs more asks you once whether to keep it (a reminder, never a block - with nobody to answer it is a note instead). Prices come from Anthropic's published pricing page. A large number such as 1000 lifts the price limit for every model the price table knows, for both checks; a model name the table does not know is still refused, and an availableModels allowlist still narrows the limit. An empty, 0 or negative value means 4. The max_model_price key in config.json is no longer read.",
+      "default": 4,
+      "min": 0.01
     }
   }
 }

@@ -155,8 +155,13 @@ ADR `Memory/tasks/20261125-201217-scratch-always-ignored/`.
 
 ## Choose the model BEFORE you dispatch
 
-Pick the cheapest model that can do the unit. `max_model_price` (default **5**) is the most a
-sub-agent's model may cost in US dollars per million **input** tokens. Above it the gate refuses
+Pick the cheapest model that can do the unit. `max_model_price` (default **4**) is the most a
+sub-agent's model may cost in US dollars per million **input** tokens. ⭐ Since 0.86.0 it is a
+**plugin setting** (`/plugin` → Manage → dispatch-guard's gear), not a `config.json` key - a
+`config.json` value is ignored and logged - and the same number is the ceiling for the
+**session's own model**: at the first tool call after a start or resume, a session whose model
+costs more is reminded once (a dialog when a person can answer, otherwise a note; never a
+refusal). Above it the gate refuses
 — or, when a person can answer, puts the dispatch to the owner as a permission dialog with the
 price in it (`over_price`, 0.70): in a run the owner declared unattended (their prompt said
 無人職守, 無人值守, 無人模式, 自動模式, 做完再叫我 or unattended) it is refused, because a dialog nobody answers
@@ -217,7 +222,8 @@ that session. Do not report it as active.
 4. **Any mass-spawn tool.** No approval path.
 5. **Dispatching when usage says STOP.**
 6. **A model above `max_model_price`** — refused, or put to the owner as a dialog when a person
-   can answer (see the model section above). Do not raise the limit; it is the owner's setting.
+   can answer (see the model section above). Do not raise the limit; it is the owner's setting
+   (the plugin's gear, never `config.json`).
 
 Three ways agents talk themselves past rule 1 — none is an exception: "it is only a
 review" (**two reviewers is two dispatches** — the second reviewer waits); "this case is

@@ -33,6 +33,27 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.86.0
+
+- **開始或續接時，session 自己的模型太貴就提醒擁有者一次。**（擁有者 2026-12-10：「在 session start 或 restart 的時候觸發檢查，
+  超過就停下來問……不是要硬擋，而是在一開始的時候幫忙提醒」。）SessionStart 拿不到模型名稱（實測），所以檢查放在開始或續接後的
+  **第一個工具呼叫**：讀對話紀錄最後 256 KiB 裡最新一筆的模型，用同一張公告價格表定價。比上限貴：有人能回答就跳確認框
+  （允許＝這次照用，到下次開始前不再問；不允許＝停下來用 `/model` 換）；headless、宣告無人職守或 `dontAsk` 時改成畫面加對話裡的一段說明。
+  **絕不拒絕**；不在派工（`Agent`/`Task`）或子代理自己的呼叫上問；同一個呼叫上 gate 的其他決定照舊，而且不會把這次提醒用掉。
+  壓縮（compact）和 `/clear` 不算重新開始（`/clear` 換了 session id 也一樣）。這個確認框同時也是那一個工具呼叫的許可提示：
+  框裡寫出是哪一個工具，按允許就會執行它。
+- **價格上限搬到外掛設定，預設 4，子代理和 session 共用。**`/plugin` → Manage → dispatch-guard 的齒輪裡的 `max_model_price`
+  （每百萬輸入 token 美元）。擁有者：「預設 <=4 就不提醒，> 4 就提醒」、「請將現有的『子代理模型上限』改成也依照這個設定值，兩者維持一致」。
+  ⚠ `config.json` 裡的 `max_model_price` **不再讀取**，會記一行 `CONFIG-IGNORED`，`install.py --status` 也會指出來（舊的 `model_ceiling` 也是）；空值、0、負數或非數字都當 4；
+  設一個很大的數字（例如 1000）＝價格表認得的模型都不設上限（價格表不認得的模型名稱仍會被拒絕；以前 `null` 連這個也放行）。⚠ **預設從 5 變 4：舊版 opus（`claude-opus-5`、`claude-opus-4-5` 到 `4-8`，$5）現在超過上限**，
+  派這些會被問或被拒；`opus`（現在是 `claude-opus-5-5`，$4）不受影響。`MODEL-APPROVED` 照舊可用。
+- **沒有 `availableModels` 時，上限不再被壓到最貴的現行家族。**以前沒人會設到比 fable 還高，所以沒差；現在「設很大＝不設上限」，
+  不修的話更貴的舊版本（例如 `claude-opus-4-1`）仍會被拒。
+- 內附價格表（`model_pricing.json`）更新到 2026-12-10 的公告頁。
+- ADR `Memory/tasks/20261210-212950-session-model-price-reminder/`（兩輪審查；第二輪 ACCEPT WITH NON-BLOCKING）。
+
+---
+
 ## 0.85.1
 
 - **`usage.py --fetch-now --force`：擁有者要時，直接強制查一次 Claude 用量。**不管資料還新不新、也不管 429 退避還剩多久，都花一次 API 呼叫
@@ -3948,6 +3969,36 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.86.0
+
+- **At a start or resume, the owner is reminded once when the session's own model costs too much.** (Owner,
+  2026-12-10: 「在 session start 或 restart 的時候觸發檢查，超過就停下來問……不是要硬擋，而是在一開始的時候幫忙提醒」.)
+  SessionStart cannot see the model (measured), so the check runs at the **first tool call** after a start or resume:
+  the newest model in the transcript's last 256 KiB, priced with the same published table. Above the limit it asks
+  when a person can answer (Allow = keep it, not asked again until the next start; Deny = stop and switch with
+  `/model`); headless, declared unattended or `dontAsk` get a note on screen and in the conversation instead.
+  **Never a refusal**; never on a dispatch (`Agent`/`Task`) or a sub-agent's own call; any other decision the gate
+  makes on that call stands and does not use the reminder up. A compaction or `/clear` is not a new start (nor is a
+  `/clear` that hands out a new session id). The dialog is also that tool call's permission prompt: it names the tool,
+  and Allow runs it.
+- **The price limit moves to the plugin settings, default 4, shared by sub-agents and the session.**
+  `max_model_price` in the gear under `/plugin` → Manage → dispatch-guard ($ per million input tokens). Owner:
+  「預設 <=4 就不提醒， > 4 就提醒」, 「請將現有的「子代理模型上限」改成也依照這個設定值，兩者維持一致」.
+  ⚠ `max_model_price` in `config.json` is **no longer read**: it is logged `CONFIG-IGNORED` and `install.py --status`
+  names it (an old `model_ceiling` too). Empty, 0, negative or non-numeric means 4; a large number (1000, say) lifts the limit for every model the
+  price table knows (a model name the table does not know is still refused; `null` used to let even that through).
+  ⚠ **The default drops from 5 to 4: the older opus versions (`claude-opus-5`, `claude-opus-4-5` to `4-8`, $5) are
+  now over the limit** and are asked about or refused; `opus` (now `claude-opus-5-5`, $4) is unaffected.
+  `MODEL-APPROVED` works as before.
+- **Without `availableModels`, the ceiling is no longer cut down to the dearest current family.** It never mattered
+  while nobody set it above fable; with "a large number lifts the limit" it would still have refused a dearer old
+  version such as `claude-opus-4-1`.
+- The shipped price table (`model_pricing.json`) is refreshed from the published page as of 2026-12-10.
+- ADR `Memory/tasks/20261210-212950-session-model-price-reminder/` (two review rounds; round 2 ACCEPT WITH
+  NON-BLOCKING).
 
 ---
 
