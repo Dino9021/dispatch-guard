@@ -2924,10 +2924,12 @@ def model_reminder(payload, root, sdir, cfg, resent=None):
         # ⭐ 0.87.0 (owner 2026-12-11): SHORT and in both languages. Claude Code draws the title
         # ("Allow this bash command?") and the buttons; this text is a small box under them, and the
         # owner read the old long English text as an ordinary command prompt, its last line cut off.
-        reason = ("⚠ 模型價格 / Model price: %s $%g > $%g\n"
-                  "Yes = 繼續用這個模型，並執行這次 %s / keep this model and run this %s call\n"
-                  "No = 不執行，先用 /model 換模型 / do not run it; switch with /model"
-                  % (model, price, limit, tool, tool))
+        # ⭐ 0.87.1: the same frame as the held prompt; the bottom bar is the last line, so a box
+        # that cuts its last line off loses a bar, not the No line.
+        reason = price_frame([
+            "模型價格 / Model price: %s $%g > $%g (dispatch-guard) " % (model, price, limit),
+            "Yes = 繼續用這個模型，並執行這次 %s / keep this model and run this %s call " % (tool, tool),
+            "No = 不執行，先用 /model 換模型 / do not run it; switch with /model "])
         context = ("dispatch-guard asked the owner whether to keep this session's model (%s, $%g "
                    "per million input tokens, above their limit $%g). If this call was denied, "
                    "stop, tell the owner they can switch with /model, and do not retry it."
@@ -2935,6 +2937,23 @@ def model_reminder(payload, root, sdir, cfg, resent=None):
         return {"kind": "ask", "reason": reason, "context": context, "screen": None}
     log(root, "MODEL-REMIND-NOTE model=%r $%g > $%g sid=%s" % (model, price, limit, short))
     return price_note(cfg, model)
+
+
+# ⭐ 0.87.1 (owner 2026-12-11, 「ok, 就用這樣」): VS Code draws a hook's text grey italic, and
+# measured there, colour EMOJI are the only thing that keeps its colour - **bold**, backticks and
+# HTML print raw, ANSI codes are stripped, and the plain warning sign is drawn monochrome. So the
+# three price texts (held prompt, first-tool dialog, start warning) wear one frame: a bar of
+# 3 heavy-dollar-sign + 21 red squares + 3 heavy-dollar-sign above and below, each text line opened
+# by 3 stop signs and a space and closed by 2 money-with-wings. Escapes, not glyphs, so the
+# bytes cannot drift.
+PRICE_BAR = "\U0001F4B2" * 3 + "\U0001F7E5" * 21 + "\U0001F4B2" * 3
+
+
+def price_frame(lines):
+    """The 0.87.1 frame around the given text lines (a line's own trailing space is kept)."""
+    return "\n".join([PRICE_BAR]
+                     + ["\U0001F6D1" * 3 + " " + t + "\U0001F4B8" * 2 for t in lines]
+                     + [PRICE_BAR])
 
 
 def price_what(model, price, limit):
@@ -3099,8 +3118,13 @@ def start_model_warning(payload, root, sdir, cfg):
         % (src, model, price, limit, str(sid)[:8]))
     line = ("this session starts on %s, $%g per million input tokens, above your model price limit "
             "of $%g. /model switches it." % (model, price, limit))
+    # ⭐ 0.87.1: the screen half wears the price frame; the model's half stays plain text.
+    screen = price_frame([
+        "模型價格 / Model price: %s $%g > $%g (dispatch-guard) " % (model, price, limit),
+        "這個對話開場就用這個模型；用 /model 換模型。",
+        "This session starts on %s; /model switches it." % model])
     return ("dispatch-guard: " + line + " Tell the owner this in one sentence in your first reply.",
-            line)
+            screen)
 
 
 def prompt_hold(payload, root, sdir, cfg):
@@ -3154,9 +3178,12 @@ def prompt_hold(payload, root, sdir, cfg):
         log(root, "MODEL-PROMPT-HOLD-SKIPPED (state not writable) model=%r sid=%s" % (model, str(sid)[:8]))
         return None
     log(root, "MODEL-PROMPT-HELD model=%r $%g > $%g sid=%s" % (model, price, limit, str(sid)[:8]))
-    return ("⚠ 模型價格 / Model price: %s $%g > $%g (dispatch-guard)\n"
-            "再送一次＝繼續用這個模型；或先用 /model 換模型。\n"
-            "Send again to keep this model, or switch with /model first." % (model, price, limit))
+    # ⭐ 0.87.1: the text the owner approved on screen, byte for byte (the space before the
+    # closing emoji on the first line is part of it).
+    return price_frame([
+        "模型價格 / Model price: %s $%g > $%g (dispatch-guard) " % (model, price, limit),
+        "再送一次＝繼續用這個模型；或先用 /model 換模型。",
+        "Send again to keep this model, or switch with /model first."])
 
 
 def pre_finish(event, payload, root, sdir, cfg, own_text, wind, systemMessage=None):
@@ -4950,7 +4977,15 @@ def on_session_start(payload, root, sdir, cfg):
     out = {"hookSpecificOutput": {"hookEventName": "SessionStart",
                                   "additionalContext": text}}
     if screen:
-        out["systemMessage"] = "dispatch-guard: " + " ".join(screen)
+        # ⭐ 0.87.1: a framed note (several lines) stands on its own lines - joined onto the prefix
+        # or onto another note, its bars would break. One-line notes keep the prefixed line.
+        plain = [s for s in screen if "\n" not in s]
+        framed = [s for s in screen if "\n" in s]
+        # ⛔ MAC, measured 2026-12-11 (terminal CLI 2.1.345): the CLI prints the message right after
+        # its own "SessionStart:startup says: " label, so a message that BEGINS with the bar drew it
+        # ~27 columns right of the lines below. A leading newline is kept and puts the bar on its own line.
+        out["systemMessage"] = ("" if plain else "\n") + "\n".join(
+            (["dispatch-guard: " + " ".join(plain)] if plain else []) + framed)
     # ⚠ JSON RATHER THAN PLAIN TEXT, and the shape is the one hooks/unattended.py already
     # proves on this event: plain stdout can only ever become model context, so it had no way
     # to reach a screen at all.

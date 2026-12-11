@@ -33,6 +33,19 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.87.1
+
+- **三個模型價格提示都加上 emoji 外框**（擁有者 2026-12-11，看過畫面後說「ok, 就用這樣」）。VS Code 把 hook 的文字畫成灰色斜體，
+  不好讀。在 VS Code 量過：只有彩色 emoji 會保留顏色；`**粗體**`、反引號和 HTML 會原樣印出來，ANSI 顏色碼被拿掉、字還是灰的，
+  沒有變體選擇符的 ⚠ 是單色的。所以現在三個地方用同一個外框：上下各一條 3 個 💲 + 21 個 🟥 + 3 個 💲，每一行文字前面 3 個 🛑 和一個空格、
+  後面 2 個 💸。
+  - **退回的那句話**：文字和擁有者在畫面上核准的完全一樣（測試逐字比對）。
+  - **第一個工具呼叫的確認框**：同一個外框，價格、Yes、No 各一行。擁有者曾經看到這個小框把最後一行切掉，所以最後一行是外框，
+    切掉也不會少字；原本「最多兩個換行、少於 260 字」的測試改成檢查五行的結構，而且每一行不超過 90 個字元。
+  - **開場警告**：畫面上的那段改成外框（中英各一行，仍寫著 `starts on <模型>`）；給模型看的那一段維持純文字。開場畫面同時有別的一行說明時，
+    說明留在 `dispatch-guard:` 那一行，外框自己佔幾行，不會被黏在一起。只有外框時，訊息以一個換行開頭：終端機會把訊息接在自己的
+    `SessionStart:startup says:` 後面，沒有換行時上框會往右偏（Mac 在終端機量到）。
+
 ## 0.87.0
 
 - **換成太貴的模型之後，下一句話先退回一次**（擁有者 2026-12-11：「目標是開始對話時不管做什麼都會先檢查模型，超過 Cost 就擋下來用提示窗問」，
@@ -4014,6 +4027,22 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.87.1
+
+- **The three model-price texts wear an emoji frame** (owner 2026-12-11, after seeing it on screen: 「ok, 就用這樣」). VS Code draws a
+  hook's text grey italic, which is hard to read. Measured there: colour emoji are the only thing that keeps its colour; `**bold**`,
+  backticks and HTML print raw, ANSI colour codes are stripped and the text stays grey, and a plain ⚠ without a variation selector is
+  monochrome. So all three places share one frame: a bar of 3 💲 + 21 🟥 + 3 💲 above and below, each text line opened by 3 🛑 and a
+  space and closed by 2 💸.
+  - **The held prompt:** exactly the text the owner approved on screen (the test compares it byte for byte).
+  - **The first-tool dialog:** the same frame, one line each for the price, Yes and No. The owner once saw that small box cut its last
+    line off, so the last line is a bar - losing it loses no words. The old pin (at most two newlines, under 260 characters) is replaced
+    by a structural one: five lines, and none longer than 90 characters.
+  - **The start warning:** its on-screen half is framed (one Chinese and one English line, still reading `starts on <model>`); the half
+    for the model stays plain text. When the start has another one-line note, that note keeps the `dispatch-guard:` line and the frame
+    gets lines of its own, so neither is glued to the other. A message that is only the frame begins with a newline: the terminal CLI
+    prints it right after its own `SessionStart:startup says:` label, which pushed the top bar sideways (measured on the Mac).
 
 ## 0.87.0
 

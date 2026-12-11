@@ -3247,6 +3247,10 @@ def case_model_switch_and_hold(gate, sdir, root):
         p.update(extra)
         return run_gate(g, p)
 
+    # ⭐ 0.87.1: the price frame, written out here rather than read from the gate
+    bar = "\U0001F4B2" * 3 + "\U0001F7E5" * 21 + "\U0001F4B2" * 3
+    stop, wings = "\U0001F6D1" * 3 + " ", "\U0001F4B8" * 2
+
     def held(r):
         return isinstance(r, dict) and r.get("decision") == "block"
 
@@ -3297,6 +3301,16 @@ def case_model_switch_and_hold(gate, sdir, root):
         assert held(r) and fable in r.get("reason", "") and "Send again" in r["reason"] \
             and "再送一次" in r["reason"], \
             "the first prompt after picking fable was not held: %r" % (r,)
+        # ⭐ 0.87.1 (owner 「ok, 就用這樣」): byte for byte, including the space before the first
+        # line's closing emoji
+        want = "\n".join([
+            bar,
+            stop + "模型價格 / Model price: %s $%g > $4 (dispatch-guard) " % (
+                fable, gate.price_of(fable)) + wings,
+            stop + "再送一次＝繼續用這個模型；或先用 /model 換模型。" + wings,
+            stop + "Send again to keep this model, or switch with /model first." + wings,
+            bar])
+        assert r["reason"] == want, "the held notice is not the approved text: %r" % (r["reason"],)
         assert "MODEL-PROMPT-HELD" in runlog()
         assert not held(prompt(g, "w-pick")), "the re-sent prompt was held again"
         assert "MODEL-REMIND-RESENT" in runlog(), "the re-send did not settle the start"
@@ -3447,6 +3461,15 @@ def case_model_switch_and_hold(gate, sdir, root):
         transcript("w-warn")
         r = start(g, "w-warn")
         assert "starts on fable" in screen(r), screen(r)
+        # ⭐ F2 (MAC): a message that begins with the frame begins with a newline, so the CLI's own
+        # label does not push the top bar sideways
+        assert screen(r).startswith("dispatch-guard: ") or screen(r).startswith("\n" + bar), \
+            repr(screen(r)[:40])
+        lines = screen(r).split("\n")
+        assert bar in lines, "the start warning has no frame: %r" % (screen(r),)
+        i = lines.index(bar)
+        assert len(lines) >= i + 5 and lines[i + 4] == bar and "模型價格" in lines[i + 1] and all(
+            x.startswith(stop) and x.endswith(wings) for x in lines[i + 1:i + 4]), screen(r)
         os.environ["ANTHROPIC_MODEL"] = "haiku"
         assert "starts on" not in screen(start(g, "w-warn")), "ANTHROPIC_MODEL did not win"
         os.environ.pop("ANTHROPIC_MODEL", None)
@@ -3467,6 +3490,18 @@ def case_model_switch_and_hold(gate, sdir, root):
         transcript("w-warn", fable)
         assert "starts on" not in screen(start(g, "w-warn", "resume", model="claude-sonnet-5-5")), (
             "a resume onto a cheap model was warned from the old transcript")
+        # ⭐ 0.87.1: a one-line note keeps the prefixed first line; the frame gets its own lines
+        # (joined by a space, the top bar would sit on the prefix and the note on a bar)
+        user_settings({"model": "fable"})
+        transcript("w-both")
+        declare("w-both")
+        msg = screen(start(g, "w-both"))
+        lines = msg.split("\n")
+        assert lines[0].startswith("dispatch-guard: ") and "declared unattended earlier" in lines[0] \
+            and bar not in lines[0], msg
+        assert bar in lines, msg
+        i = lines.index(bar)
+        assert len(lines) == i + 5 and lines[i + 4] == bar and "starts on fable" in lines[i + 3], msg
         user_settings({})
 
     try:
@@ -3598,8 +3633,18 @@ def case_session_model_reminder(gate, sdir, root):
         assert "/model" in reason(r) and "模型價格" in reason(r) and "Model price" in reason(r), reason(r)
         assert "run this Glob call" in reason(r) and "執行這次 Glob" in reason(r), \
             "the dialog must say it also approves the call it rides on: %r" % (reason(r),)
-        assert reason(r).count("\n") <= 2 and len(reason(r)) < 260, \
-            "the dialog text is long again (the owner saw it cut off): %r" % (reason(r),)
+        # ⭐ 0.87.1: five lines in the price frame. The owner once saw this box cut its last line
+        # off, so the last line is a bar (losing it loses no words), the No line is above it, and no
+        # line is long enough to wrap in a narrow box.
+        bar = "\U0001F4B2" * 3 + "\U0001F7E5" * 21 + "\U0001F4B2" * 3
+        stop, wings = "\U0001F6D1" * 3 + " ", "\U0001F4B8" * 2
+        lines = reason(r).split("\n")
+        assert len(lines) == 5 and lines[0] == bar and lines[4] == bar, reason(r)
+        assert "Model price" in lines[1] and lines[2].startswith(stop + "Yes = ") \
+            and lines[3].startswith(stop + "No = "), reason(r)
+        assert all(x.startswith(stop) and x.endswith(wings) for x in lines[1:4]), reason(r)
+        assert max(len(x) for x in lines) <= 90, \
+            "a dialog line is long enough to wrap (the owner saw it cut off): %r" % (reason(r),)
         assert "MODEL-REMIND-ASK" in gitlog(root), gitlog(root)[-300:]
         assert marks("m-over") == ["m-over.model-checked-noepoch"], marks("m-over")
         r = call(gate, "m-over")
