@@ -2794,17 +2794,22 @@ def write_marker(path, model, gen):
         pass
 
 
-def model_reminder(payload, root, sdir, cfg):
+def model_reminder(payload, root, sdir, cfg, resent=None):
     """None, or {"kind": "ask"|"note", "reason", "context", "screen"} for this PreToolUse.
 
     Called only at the gate's ALLOW exits (pre_finish), so any refusal or decision the gate makes
     for its own reasons stands and does not use the reminder up (ADR D5). ⛔ NEVER a deny (D7).
     ⛔ Never on a dispatch (D9, round 2 R2-1): the slot is taken before the decision, and a Deny
     there would hold it for slot_ttl_min. ⛔ Never for a sub-agent's own call (`agent_id`).
+    ⭐ 0.87.0 (ADR Memory/tasks/20261211-130500-price-check-at-prompt D4/D7): still the ONLY writer
+    of the start's marker. `resent=<model>` is the prompt path settling the start for that model
+    after the owner re-sent a held prompt, or after a recorded switch onto a model within the limit:
+    it claims exactly as a tool call would, and stays silent.
     """
-    if payload.get("hook_event_name") != "PreToolUse" or payload.get("agent_id"):
+    if payload.get("agent_id"):
         return None
-    if payload.get("tool_name") in REMIND_SKIP_TOOLS:
+    if not resent and (payload.get("hook_event_name") != "PreToolUse"
+                       or payload.get("tool_name") in REMIND_SKIP_TOOLS):
         return None
     sid = payload.get("session_id")
     if not sid:
@@ -2813,7 +2818,9 @@ def model_reminder(payload, root, sdir, cfg):
     settled = os.path.exists(mark)
     if settled:
         keep_fresh(mark, state_path(sdir, sid, "model-epoch"))
-    model = newest_model(payload.get("transcript_path"))
+    # `resent`: the prompt path settles the model the owner re-sent for, which may not have answered
+    # yet (a switch made just before) - so it is used as given, not read from the transcript.
+    model = resent or newest_model(payload.get("transcript_path"))
     if not model:
         return None                     # not known yet: try again at the next call
     base, gen = None, 0
@@ -2833,7 +2840,7 @@ def model_reminder(payload, root, sdir, cfg):
             # ⛔ read while another call was rewriting it (0.86.1 review F2, MAC): never guess
             # a count from an empty read - that re-claims an old switch. Look again next call.
             return None
-        if last == model:
+        if same_model(last, model):
             return None
         if last == "clear":
             # the settled marker /clear wrote for a new id names no model: the first one seen
@@ -2859,7 +2866,7 @@ def model_reminder(payload, root, sdir, cfg):
             if not claimed:
                 return None             # the claimer is still writing it
             write_marker(mark, claimed, gen + 1)
-            if claimed == model:
+            if same_model(claimed, model):
                 return None
             gen += 1
             nxt = state_path(sdir, sid, "model-switch-%s-%d" % (epoch, gen + 1))
@@ -2889,7 +2896,7 @@ def model_reminder(payload, root, sdir, cfg):
     _label, price, _exact = model_price(model)
     short = str(sid)[:8]
     if price is None or not isinstance(limit, (int, float)) or isinstance(limit, bool):
-        if not claim():
+        if not claim() or resent:
             return None
         log(root, "MODEL-REMIND-UNPRICED model=%r limit=%r sid=%s" % (model, limit, short))
         line = ("dispatch-guard: this session's model %s is not in the published price table, so "
@@ -2901,6 +2908,9 @@ def model_reminder(payload, root, sdir, cfg):
         return None
     if not claim():
         return None
+    if resent:
+        log(root, "MODEL-REMIND-RESENT model=%r $%g > $%g sid=%s" % (model, price, limit, short))
+        return None
     declared = os.path.exists(state_path(sdir, sid, "unattended-declared"))
     answerable = attended() and not declared and payload.get("permission_mode") != "dontAsk"
     what = ("this session runs on %s, $%g per million input tokens in the published price table - "
@@ -2911,21 +2921,242 @@ def model_reminder(payload, root, sdir, cfg):
         # ⚠ THE DIALOG IS ALSO THIS CALL'S PERMISSION PROMPT (review A, L3-a): say so and name
         # the tool, so an Allow meant for the model does not run a command nobody looked at.
         tool = str(payload.get("tool_name") or "tool")[:60]
-        reason = ("dispatch-guard: %s. This dialog is ALSO the permission prompt for the %s call "
-                  "shown with it. Allow = keep this model for this session AND run that call; "
-                  "you are not asked again until the next start or the next switch to a model over the limit. Deny = that call does not run; "
-                  "switch with /model, then tell the agent to continue." % (what, tool))
+        # ⭐ 0.87.0 (owner 2026-12-11): SHORT and in both languages. Claude Code draws the title
+        # ("Allow this bash command?") and the buttons; this text is a small box under them, and the
+        # owner read the old long English text as an ordinary command prompt, its last line cut off.
+        reason = ("⚠ 模型價格 / Model price: %s $%g > $%g\n"
+                  "Yes = 繼續用這個模型，並執行這次 %s / keep this model and run this %s call\n"
+                  "No = 不執行，先用 /model 換模型 / do not run it; switch with /model"
+                  % (model, price, limit, tool, tool))
         context = ("dispatch-guard asked the owner whether to keep this session's model (%s, $%g "
                    "per million input tokens, above their limit $%g). If this call was denied, "
                    "stop, tell the owner they can switch with /model, and do not retry it."
                    % (model, price, limit))
         return {"kind": "ask", "reason": reason, "context": context, "screen": None}
     log(root, "MODEL-REMIND-NOTE model=%r $%g > $%g sid=%s" % (model, price, limit, short))
+    return price_note(cfg, model)
+
+
+def price_what(model, price, limit):
+    return ("this session runs on %s, $%g per million input tokens in the published price table - "
+            "above your model price limit of $%g (plugin settings: /plugin -> Manage -> "
+            "dispatch-guard)" % (model, price, limit))
+
+
+def price_note(cfg, model):
+    """The note-path result for a dear model nobody can answer about, or None within the limit."""
+    limit = cfg.get("max_model_price", DEFAULTS["max_model_price"])
+    _label, price, _exact = model_price(model)
+    if (price is None or not isinstance(limit, (int, float)) or isinstance(limit, bool)
+            or price <= limit):
+        return None
+    what = price_what(model, price, limit)
     screen = ("dispatch-guard: %s. Nobody can answer a dialog here, so the work continues; switch "
               "with /model if that was not intended." % what)
     context = ("dispatch-guard: %s. In your next reply tell the owner this in one sentence and "
                "that /model switches it; then carry on with the work." % what)
     return {"kind": "note", "reason": None, "context": context, "screen": screen}
+
+
+def peek_state_line(sdir, sid, name):
+    try:
+        with open(state_path(sdir, sid, name), encoding="utf-8") as f:
+            return [x.strip() for x in f.read().split("\n")]
+    except (OSError, ValueError):
+        return None
+
+
+def drop_state(sdir, sid, *names):
+    for n in names:
+        try:
+            os.remove(state_path(sdir, sid, n))
+        except OSError:
+            pass
+
+
+def put_state(sdir, sid, name, text):
+    """Write `state/<sid>.<name>`; True when it landed."""
+    try:
+        p = state_path(sdir, sid, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return True
+    except OSError:
+        return False
+
+
+SETTINGS_FILES = (os.path.join(".claude", "settings.local.json"),
+                  os.path.join(".claude", "settings.json"))
+
+
+def settings_value(dirs, keys):
+    """The first value found at `keys` in the project settings of `dirs`, then the user settings.
+
+    0.87.0 D2d/D5: Claude Code's own precedence for these files is local > project > user. Managed
+    settings and command-line flags are NOT read (ADR D5 names those misses).
+    """
+    paths, seen = [], set()
+    for d in dirs:
+        if not d:
+            continue
+        for rel in SETTINGS_FILES:
+            p = os.path.normcase(os.path.abspath(os.path.join(d, rel)))
+            if p not in seen:
+                seen.add(p)
+                paths.append(p)
+    paths.append(os.path.join(os.path.expanduser("~"), ".claude", "settings.json"))
+    for p in paths:
+        try:
+            with open(p, encoding="utf-8") as f:
+                v = json.load(f)
+        except (OSError, ValueError):
+            continue
+        for k in keys:
+            v = v.get(k) if isinstance(v, dict) else None
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return None
+
+
+def record_perm_mode(sdir, sid, mode):
+    """Keep the session's last permission mode (0.87.0 D2d): the switch payload carries none."""
+    if not sid or not isinstance(mode, str) or not mode:
+        return
+    cur = peek_state_line(sdir, sid, "perm-mode")
+    if not cur or cur[0] != mode:
+        put_state(sdir, sid, "perm-mode", mode)
+
+
+def can_answer(sdir, sid, mode):
+    """0.86.0's rule: a person is there, the run is not declared unattended, and not dontAsk."""
+    return (attended() and not os.path.exists(state_path(sdir, sid, "unattended-declared"))
+            and mode != "dontAsk")
+
+
+def on_model_switch(payload, root, sdir, cfg):
+    """0.87.0 (ADR Memory/tasks/20261211-130500-price-check-at-prompt, v3.2): PostModelSwitch records
+    the model the session now runs on, so the NEXT prompt can be held before that model answers.
+
+    ⛔ NOT PreModelSwitch with an `ask` (v3.1 D2): measured 2026-12-11 in VS Code 2.1.341, both the
+    model picker and `/model fable` were REFUSED outright - "Couldn't set the model: Model switch blocked
+    by a PreModelSwitch hook" - with no dialog anywhere: the IDE answers an `ask` as a headless session
+    does. The owner could not switch at all. So the gate never decides a switch; it only remembers it.
+    Prints nothing. ⛔ Never for a sub-agent.
+    """
+    sid = payload.get("session_id")
+    if payload.get("hook_event_name") != "PostModelSwitch" or not sid or payload.get("agent_id"):
+        return
+    to = payload.get("to_model")
+    if isinstance(to, str) and to.strip():
+        drop_state(sdir, sid, "model-prompt-held")
+        put_state(sdir, sid, "model-current", "%s\n%s" % (to.strip(), model_epoch(sdir, sid)))
+        log(root, "MODEL-SWITCHED to=%r source=%r sid=%s"
+            % (to.strip(), payload.get("source"), str(sid)[:8]))
+
+
+def same_model(a, b):
+    """One model under two spellings (`claude-fable-5-2` / `claude-fable-5-2[1m]`): same price-table id."""
+    if a == b:
+        return True
+    la, lb = model_price(a)[0], model_price(b)[0]
+    return bool(la) and la not in ("inherit",) and la == lb
+
+
+def start_model_warning(payload, root, sdir, cfg):
+    """(context, screen): 0.87.0 D5 - a session that STARTS on a dear model is told on screen.
+
+    Owner, 2026-12-11: 「開場先顯示警告」. No dialog exists at SessionStart. The payload's own
+    `model` first; without it, resume: the old transcript's newest model; startup: ANTHROPIC_MODEL,
+    else the settings `model` key.
+    ⛔ THE PAYLOAD WINS (MAC, measured 2026-12-11, terminal CLI 2.1.325): SessionStart carries
+    `"model": "claude-sonnet-5-5"` for `claude --model sonnet`, while ~/.claude/settings.json said
+    `"model": "fable"` - reading the settings first warned "starts on fable" on a sonnet session. The
+    settings key is only a default that --model, the IDE's own choice and managed settings override.
+    """
+    src = payload.get("source")
+    if src not in ("startup", "resume") or payload.get("agent_id") or not attended():
+        return "", ""
+    sid = payload.get("session_id")
+    if not sid or os.path.exists(state_path(sdir, sid, "unattended-declared")):
+        return "", ""
+    given = payload.get("model")
+    if isinstance(given, str) and given.strip():
+        model = given.strip()
+    elif src == "resume":
+        model = newest_model(payload.get("transcript_path"))
+    else:
+        model = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or settings_value(
+            [payload.get("cwd"), root], ("model",))
+    if not model:
+        return "", ""
+    limit = cfg.get("max_model_price", DEFAULTS["max_model_price"])
+    label, price, _ = model_price(model)
+    if (price is None or label == "inherit" or not isinstance(limit, (int, float))
+            or isinstance(limit, bool) or price <= limit):
+        return "", ""
+    log(root, "MODEL-START-WARN source=%s model=%r $%g > $%g sid=%s"
+        % (src, model, price, limit, str(sid)[:8]))
+    line = ("this session starts on %s, $%g per million input tokens, above your model price limit "
+            "of $%g. /model switches it." % (model, price, limit))
+    return ("dispatch-guard: " + line + " Tell the owner this in one sentence in your first reply.",
+            line)
+
+
+def prompt_hold(payload, root, sdir, cfg):
+    """0.87.0 D7 (owner: 「好，照你這個邏輯，很讚」): the reason to hold this prompt, or None.
+
+    From the second prompt on the transcript names the model. Over the limit, answerable, and the
+    start not settled for it: hold the prompt ONCE; the same prompt re-sent keeps the model.
+    """
+    if payload.get("agent_id"):
+        return None
+    sid = payload.get("session_id")
+    if not sid:
+        return None
+    mode = payload.get("permission_mode") or (peek_state_line(sdir, sid, "perm-mode") or [""])[0]
+    if not can_answer(sdir, sid, mode):
+        return None
+    epoch = model_epoch(sdir, sid)
+    # ⭐ v3.2: a /model or picker switch is newer than the transcript, which names the model of the
+    # LAST reply - so the model just switched to is held BEFORE it answers once (nothing billed yet).
+    cur = peek_state_line(sdir, sid, "model-current")
+    fresh = bool(cur and len(cur) > 1 and cur[0] and cur[1] == epoch)
+    if fresh:
+        model = cur[0]
+    else:
+        model = newest_model(payload.get("transcript_path"))
+    if not model:
+        return None
+    limit = cfg.get("max_model_price", DEFAULTS["max_model_price"])
+    _label, price, _ = model_price(model)
+    if (price is None or not isinstance(limit, (int, float)) or isinstance(limit, bool)
+            or price <= limit):
+        if fresh:
+            model_reminder(payload, root, sdir, cfg, resent=model)
+        return None
+    mark = state_path(sdir, sid, "model-checked-" + epoch)
+    if os.path.exists(mark):
+        last = (peek_state_line(sdir, sid, "model-checked-" + epoch) or [""])[0]
+        if not last or (last == "clear" and not fresh) or same_model(last, model):
+            return None                 # settled for this model, a /clear adoption, or mid-write
+    held = peek_state_line(sdir, sid, "model-prompt-held")
+    if held and len(held) > 1 and same_model(held[0], model) and held[1] == epoch:
+        # the owner re-sent the held prompt: settle the start for this model, stay quiet.
+        # ⛔ the record stays, marked answered (v3.2 review #7): a marker the claim cannot update
+        # must not turn every other prompt into a hold. A switch or a start drops it.
+        if len(held) < 3 or held[2] != "answered":
+            put_state(sdir, sid, "model-prompt-held", "%s\n%s\nanswered" % (held[0], epoch))
+            model_reminder(payload, root, sdir, cfg, resent=model)
+        return None
+    if not put_state(sdir, sid, "model-prompt-held", "%s\n%s" % (model, epoch)):
+        # ⛔ a hold whose record cannot be written would hold every prompt for ever (review #5)
+        log(root, "MODEL-PROMPT-HOLD-SKIPPED (state not writable) model=%r sid=%s" % (model, str(sid)[:8]))
+        return None
+    log(root, "MODEL-PROMPT-HELD model=%r $%g > $%g sid=%s" % (model, price, limit, str(sid)[:8]))
+    return ("⚠ 模型價格 / Model price: %s $%g > $%g (dispatch-guard)\n"
+            "再送一次＝繼續用這個模型；或先用 /model 換模型。\n"
+            "Send again to keep this model, or switch with /model first." % (model, price, limit))
 
 
 def pre_finish(event, payload, root, sdir, cfg, own_text, wind, systemMessage=None):
@@ -4577,6 +4808,11 @@ def on_session_start(payload, root, sdir, cfg):
             json.dump({"at": time.time(), "cwd": payload.get("cwd") or ""}, f)
         # ⭐ 0.86.0: a new start for the session-model reminder - startup and resume only, never
         # compact or /clear (ADR 20261210-212950 D6). See model_epoch().
+        # ⭐ 0.87.0: a held prompt or a recorded switch never outlives a start, a restart or a /clear.
+        if payload.get("source") in ("startup", "resume", "clear") and not payload.get("agent_id"):
+            drop_state(sdir, payload.get("session_id"), "model-prompt-held")
+        if payload.get("source") in ("startup", "resume") and not payload.get("agent_id"):
+            drop_state(sdir, payload.get("session_id"), "model-current")
         if payload.get("source") in ("startup", "resume"):
             with open(state_path(sdir, payload.get("session_id"), "model-epoch"), "w",
                       encoding="utf-8") as f:
@@ -4685,6 +4921,12 @@ def on_session_start(payload, root, sdir, cfg):
              cowork_wake_note(payload, root, sdir, cfg),
              # ⭐ 0.86.2: the unattended declaration ends at a start or restart
              end_unattended_at_start(payload, root, sdir)]
+    # ⭐ 0.87.0 D5: AFTER the 0.86.2 line - a start ends the declaration first. Wrapped: a warning
+    # must never take the start's other notes down.
+    try:
+        pairs.append(start_model_warning(payload, root, sdir, cfg))
+    except Exception as exc:
+        log(root, "START-WARN-FAILED %r" % (exc,))
     notes = [failed_resume_note(sdir) if attended() else "",
              stand_down_resume(root, sdir, v, payload.get("session_id"))]
     notes += [c or "" for c, _s in pairs]
@@ -5088,6 +5330,27 @@ def on_user_prompt(payload, root, sdir, cfg):
     """
     v = usage.verdict(sdir, usage.config(sdir))
     sid = payload.get("session_id")
+    # ⭐ THE OWNER'S OWN WORDS (0.70, ADR 20261006-105702 D0/D7): a prompt saying 無人職守 /
+    # 做完再叫我 / unattended marks the session unattended-declared, and asks the model for
+    # `unattended-work` on that very prompt. Before anything else, and never fatal.
+    # ⚠ 0.87.0: evaluated BEFORE the prompt hold below (a declaring prompt is never held), and
+    # its text is still placed after the failed-arm note, as before.
+    try:
+        decl = note_unattended_declaration(payload, root, sdir, cfg, sid)
+    except Exception as exc:
+        log(root, "DECLARATION-CHECK-FAILED %r" % (exc,))
+        decl = ""
+    # ⭐ 0.87.0 D7: a dear model the start never settled holds this prompt once. Before the
+    # failed-arm note below, which is consumed when read: a held prompt must not eat it.
+    try:
+        hold = prompt_hold(payload, root, sdir, cfg)
+    except Exception as exc:
+        log(root, "PROMPT-HOLD-FAILED %r" % (exc,))
+        hold = None
+    if hold:
+        print(json.dumps({"decision": "block", "reason": hold},
+                         ensure_ascii=False))
+        return
     # ⛔ BEFORE the early return, because GO is precisely the path a reopened window
     # arrives on. The old code returned silently here, which is why an alarm could outlive
     # the wait it was armed for. See stand_down_resume().
@@ -5098,13 +5361,7 @@ def on_user_prompt(payload, root, sdir, cfg):
     except Exception as exc:              # a notice must never take the brake down with it
         log(root, "FAILED-NOTE-ERROR %r" % (exc,))
         mine = ""
-    # ⭐ THE OWNER'S OWN WORDS (0.70, ADR 20261006-105702 D0/D7): a prompt saying 無人職守 /
-    # 做完再叫我 / unattended marks the session unattended-declared, and asks the model for
-    # `unattended-work` on that very prompt. Before anything else, and never fatal.
-    try:
-        mine += note_unattended_declaration(payload, root, sdir, cfg, sid)
-    except Exception as exc:
-        log(root, "DECLARATION-CHECK-FAILED %r" % (exc,))
+    mine += decl
     # ⭐ AND "THE WINDOW HIT THE CAP": a turn cut by the cap ends silently on screen - two of the
     # three sessions cut on 2026-09-29 never knew. Checked here too, because the first hook after
     # a reset is often a prompt. ADR 20260929-152000 item 5.
@@ -5637,6 +5894,18 @@ def main():
         except Exception as exc:
             log(root, "BG-ACTIVITY-FAILED %r" % (exc,))
 
+    # ⭐ 0.87.0 D2d: the switch payload carries no permission mode - keep the last one seen.
+    if event in ("PreToolUse", "UserPromptSubmit") and not payload.get("agent_id"):
+        try:
+            record_perm_mode(sdir, sid, payload.get("permission_mode"))
+        except Exception as exc:
+            log(root, "PERM-MODE-FAILED %r" % (exc,))
+    if event == "PostModelSwitch":
+        try:
+            on_model_switch(payload, root, sdir, cfg)
+        except Exception as exc:
+            log(root, "MODEL-SWITCH-FAILED %r" % (exc,))
+        return
     if event == "SessionStart":
         return on_session_start(payload, root, sdir, cfg)
     if event == "UserPromptSubmit":

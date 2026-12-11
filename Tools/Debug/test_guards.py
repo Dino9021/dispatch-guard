@@ -3166,6 +3166,388 @@ def case_burn_figure_never_winds_down():
     print("ok - the burn figure sizes the next block and winds nobody down, in both languages")
 
 
+def write_retry(path, text, tries=40):
+    """Write a fixture file, retrying a Windows sharing violation for up to ~2 s.
+
+    ⛔ Measured 2026-12-11: rewriting the same small file dozens of times in a few seconds (the
+    mutation runs below) failed once with PermissionError [Errno 13] in test_all - something on
+    the machine (a scanner) briefly held the file. The cause is outside the gate; the retry
+    keeps a fixture write from failing the run, and a real failure still raises after ~2 s.
+    """
+    for i in range(tries):
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.05)
+
+
+def case_model_switch_and_hold(gate, sdir, root):
+    """⭐ 0.87.0 (ADR Memory/tasks/20261211-130500-price-check-at-prompt v3.2): a switch onto a dear
+    model is recorded (PostModelSwitch) and the NEXT prompt is held once, before that model answers;
+    a text-only first turn on a dear start holds the second prompt; a dear start is warned on screen.
+    ⛔ PreModelSwitch is never answered: VS Code turned its `ask` into a refused switch (measured).
+    Every guard is mutation-checked at the end, with a clean-state control run.
+    """
+    import types
+    tdir = os.path.join(root, "..", "transcripts")
+    os.makedirs(tdir, exist_ok=True)
+    home = os.path.join(root, "..", "fake-home-0870")
+    os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
+    fable = gate.model_price("fable")[0]
+    opus = gate.model_price("opus")[0]
+    haiku = gate.model_price("haiku")[0]
+    env_keys = (gate.PRICE_OPTION, "CLAUDE_CODE_SESSION_ATTENDED", "ANTHROPIC_MODEL",
+                "HOME", "USERPROFILE")
+    saved = dict((k, os.environ.get(k)) for k in env_keys)
+    for k in env_keys[:3]:
+        os.environ.pop(k, None)
+    os.environ["HOME"] = os.environ["USERPROFILE"] = home     # never the real user settings
+
+    def user_settings(obj):
+        write_retry(os.path.join(home, ".claude", "settings.json"), json.dumps(obj))
+
+    def transcript(sid, *models):
+        path = os.path.join(tdir, sid + ".jsonl")
+        text = json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n"
+        for m in models:
+            text += json.dumps({"type": "assistant", "message": {"model": m, "content": []}}) + "\n"
+        write_retry(path, text)
+        return path
+
+    def tp(sid):
+        return os.path.join(tdir, sid + ".jsonl")
+
+    def start(g, sid, source="startup", **extra):
+        p = {"hook_event_name": "SessionStart", "cwd": root, "session_id": sid,
+             "source": source, "transcript_path": tp(sid)}
+        p.update(extra)
+        return run_gate(g, p)
+
+    def switch(g, sid, frm, to, source="command", ev="PostModelSwitch", **extra):
+        p = {"hook_event_name": ev, "cwd": root, "session_id": sid, "from_model": frm,
+             "to_model": to, "requested_model": to, "source": source, "transcript_path": tp(sid)}
+        p.update(extra)
+        return run_gate(g, p)
+
+    def call(g, sid, **extra):
+        stamp_session(g, sdir, sid)
+        p = {"hook_event_name": "PreToolUse", "tool_name": "Glob", "cwd": root,
+             "session_id": sid, "transcript_path": tp(sid), "tool_input": {"pattern": "*.md"}}
+        p.update(extra)
+        return run_gate(g, p)
+
+    def prompt(g, sid, mode="bypassPermissions", **extra):
+        stamp_session(g, sdir, sid)
+        p = {"hook_event_name": "UserPromptSubmit", "cwd": root, "session_id": sid,
+             "prompt": "go on", "permission_mode": mode, "transcript_path": tp(sid)}
+        p.update(extra)
+        return run_gate(g, p)
+
+    def held(r):
+        return isinstance(r, dict) and r.get("decision") == "block"
+
+    def st(sid, name):
+        return os.path.exists(gate.state_path(sdir, sid, name))
+
+    def screen(r):
+        return (r or {}).get("systemMessage", "") if isinstance(r, dict) else ""
+
+    def declare(sid):
+        with open(gate.state_path(sdir, sid, "unattended-declared"), "w") as f:
+            f.write("unattended")
+
+    def reset():
+        # every run starts clean, so a mutant fails for its mutation, not for a dirty state dir
+        d = os.path.join(sdir, "state")
+        for n in os.listdir(d):
+            if n.startswith("w-"):
+                q = os.path.join(d, n)
+                if os.path.isdir(q):
+                    shutil.rmtree(q)            # the unwritable-hold fixture is a directory
+                else:
+                    os.remove(q)
+
+    def scenarios(g):
+        reset()
+        for k in (gate.PRICE_OPTION, "ANTHROPIC_MODEL"):    # a failed run must not leak its limit
+            os.environ.pop(k, None)
+        base = len(gitlog(root))
+
+        def runlog():
+            return gitlog(root)[base:]          # this run only: the log accumulates across runs
+
+        user_settings({})
+        # PreModelSwitch is never answered (an `ask` there refused the switch in VS Code)
+        transcript("w-pre", opus)
+        start(g, "w-pre")
+        r = switch(g, "w-pre", opus, fable, ev="PreModelSwitch")
+        assert not r, "PreModelSwitch printed something: %r" % (r,)
+        assert not st("w-pre", "model-current"), "PreModelSwitch recorded a switch"
+
+        # the owner's case: a new session, Fable picked before the first message -> that first
+        # prompt is held (fable has not answered yet), re-sending it keeps fable
+        transcript("w-pick")
+        start(g, "w-pick")
+        switch(g, "w-pick", opus, fable, source="sdk")
+        r = prompt(g, "w-pick")
+        assert held(r) and fable in r.get("reason", "") and "Send again" in r["reason"] \
+            and "再送一次" in r["reason"], \
+            "the first prompt after picking fable was not held: %r" % (r,)
+        assert "MODEL-PROMPT-HELD" in runlog()
+        assert not held(prompt(g, "w-pick")), "the re-sent prompt was held again"
+        assert "MODEL-REMIND-RESENT" in runlog(), "the re-send did not settle the start"
+        assert not held(prompt(g, "w-pick")), "held a third time"
+        transcript("w-pick", fable)
+        assert decision(call(g, "w-pick")) is None, "asked again after the owner re-sent"
+
+        # a mid-session /model onto a dear model: the next prompt is held once
+        transcript("w-mid", opus)
+        start(g, "w-mid")
+        assert not held(prompt(g, "w-mid"))
+        transcript("w-mid", opus, opus)
+        call(g, "w-mid")                                    # settled on opus
+        switch(g, "w-mid", opus, fable)
+        assert held(prompt(g, "w-mid")), "a mid-session switch to a dear model was not held"
+        assert not held(prompt(g, "w-mid"))
+        # away and back: held again (0.86.1's every-switch rule, owner)
+        switch(g, "w-mid", fable, opus)
+        assert not held(prompt(g, "w-mid")), "a switch to a model within the limit was held"
+        transcript("w-mid", opus, opus, fable, opus)
+        call(g, "w-mid")
+        switch(g, "w-mid", opus, fable)
+        assert held(prompt(g, "w-mid")), "switching back onto the dear model was not held again"
+        # a cheap switch is never held, and a dear model left before it answered is not held
+        transcript("w-left", fable)
+        start(g, "w-left")
+        switch(g, "w-left", fable, haiku)
+        assert not held(prompt(g, "w-left")), "held for a model the session already left"
+        # a recorded switch of ANOTHER start is ignored
+        transcript("w-old", opus)
+        start(g, "w-old")
+        with open(gate.state_path(sdir, "w-old", "model-current"), "w", encoding="utf-8") as f:
+            f.write(fable + "\nsome-other-epoch")
+        assert not held(prompt(g, "w-old")), "a switch recorded in another start was used"
+        # ...and a start or restart drops it
+        switch(g, "w-old", opus, fable)
+        start(g, "w-old", "resume")
+        assert not st("w-old", "model-current"), "a recorded switch survived the restart"
+
+        # v3.2 review F1: a switch after a /clear that started a new id is held too
+        transcript("w-f1", opus)
+        start(g, "w-f1", "clear")
+        switch(g, "w-f1", opus, fable)
+        assert held(prompt(g, "w-f1")), "F1: a switch after a new-id /clear was not held"
+        # F2: held on fable, the owner switches to haiku instead, then back to fable: held again
+        transcript("w-f2", opus)
+        start(g, "w-f2")
+        switch(g, "w-f2", opus, fable)
+        assert held(prompt(g, "w-f2"))
+        switch(g, "w-f2", fable, haiku)
+        switch(g, "w-f2", haiku, fable)
+        assert held(prompt(g, "w-f2")), "F2: an old hold record was taken for the re-send"
+        # F3: away and back after a text-only cheap turn is held again
+        transcript("w-f3", opus)
+        start(g, "w-f3")
+        switch(g, "w-f3", opus, fable)
+        assert held(prompt(g, "w-f3"))
+        assert not held(prompt(g, "w-f3"))
+        switch(g, "w-f3", fable, haiku)
+        assert not held(prompt(g, "w-f3"))
+        switch(g, "w-f3", haiku, fable)
+        assert held(prompt(g, "w-f3")), "F3: away and back (text-only cheap turn) was not held"
+        # F4: one model under two spellings - the re-send settles it, the first tool call is quiet
+        transcript("w-f4", opus)
+        start(g, "w-f4")
+        switch(g, "w-f4", opus, fable + "[1m]")
+        assert held(prompt(g, "w-f4"))
+        assert not held(prompt(g, "w-f4"))
+        transcript("w-f4", opus, fable)
+        assert decision(call(g, "w-f4")) is None, "F4: asked again under another spelling"
+        # F5: a /clear that keeps the id keeps the recorded switch
+        transcript("w-f5", opus)
+        start(g, "w-f5")
+        switch(g, "w-f5", opus, fable)
+        start(g, "w-f5", "clear")
+        assert held(prompt(g, "w-f5")), "F5: a same-id /clear dropped the recorded switch"
+        # review #7: a marker the claim cannot update does not hold every other prompt
+        transcript("w-r7", opus)
+        start(g, "w-r7")
+        ep = gate.model_epoch(sdir, "w-r7")
+        with open(gate.state_path(sdir, "w-r7", "model-checked-" + ep), "w", encoding="utf-8") as f:
+            f.write(opus + "\nnot-a-number")
+        switch(g, "w-r7", opus, fable)
+        assert held(prompt(g, "w-r7"))
+        assert not held(prompt(g, "w-r7")) and not held(prompt(g, "w-r7")), \
+            "#7: the hold came back after the re-send"
+        # a hold record of another start, or of another model, is not a re-send
+        transcript("w-hep", fable)
+        start(g, "w-hep")
+        with open(gate.state_path(sdir, "w-hep", "model-prompt-held"), "w", encoding="utf-8") as f:
+            f.write(fable + "\nsome-other-epoch\nanswered")
+        assert held(prompt(g, "w-hep")), "a hold record of another start counted as the re-send"
+        transcript("w-hmd", fable)
+        start(g, "w-hmd")
+        with open(gate.state_path(sdir, "w-hmd", "model-prompt-held"), "w", encoding="utf-8") as f:
+            f.write(haiku + "\n" + gate.model_epoch(sdir, "w-hmd") + "\nanswered")
+        assert held(prompt(g, "w-hmd")), "a hold record of another model counted as the re-send"
+
+        # nobody can answer -> no hold (the first tool call gives 0.86.x's note)
+        transcript("w-una", opus)
+        start(g, "w-una")
+        declare("w-una")
+        switch(g, "w-una", opus, fable)
+        assert not held(prompt(g, "w-una")), "held while declared unattended"
+        transcript("w-dont", opus)
+        start(g, "w-dont")
+        switch(g, "w-dont", opus, fable)
+        assert not held(prompt(g, "w-dont", "dontAsk")), "held in a dontAsk session"
+        # sub-agents: their switch is not recorded, their prompt not held
+        transcript("w-sub", opus)
+        start(g, "w-sub")
+        switch(g, "w-sub", opus, fable, agent_id="a1")
+        assert not st("w-sub", "model-current"), "a sub-agent's switch was recorded"
+        transcript("w-sub", fable)
+        assert not held(prompt(g, "w-sub", "default", agent_id="a1")), "a sub-agent's prompt was held"
+
+        # a text-only first turn on a dear start -> the 2nd prompt is held once
+        transcript("w-hold")
+        start(g, "w-hold")
+        assert not held(prompt(g, "w-hold")), "the first prompt was held (no model known yet)"
+        transcript("w-hold", fable)
+        assert held(prompt(g, "w-hold"))
+        assert not held(prompt(g, "w-hold"))
+        assert decision(call(g, "w-hold")) is None, "asked again after the owner re-sent"
+        # not after the first-tool dialog was answered; not within the limit; not after /clear
+        transcript("w-hset", fable)
+        start(g, "w-hset")
+        assert decision(call(g, "w-hset")) == "ask"
+        assert not held(prompt(g, "w-hset")), "held after the dialog was answered"
+        transcript("w-hcheap", opus)
+        start(g, "w-hcheap")
+        assert not held(prompt(g, "w-hcheap"))
+        transcript("w-clr", fable)
+        start(g, "w-clr", "clear")
+        assert not held(prompt(g, "w-clr")), "a /clear adoption was held"
+        # a resumed dear session holds its first prompt (the transcript already names the model)
+        transcript("w-res", fable)
+        start(g, "w-res", "resume")
+        assert held(prompt(g, "w-res")), "the first prompt after a dear resume was not held"
+        # a hold whose record cannot be written does not hold at all (it would hold for ever)
+        transcript("w-ro", fable)
+        start(g, "w-ro")
+        os.makedirs(gate.state_path(sdir, "w-ro", "model-prompt-held"), exist_ok=True)
+        assert not held(prompt(g, "w-ro")), "held with an unwritable record"
+
+        # D5: a dear start is warned on screen (settings, env, resume); a cheap one is not
+        user_settings({"model": "fable"})
+        transcript("w-warn")
+        r = start(g, "w-warn")
+        assert "starts on fable" in screen(r), screen(r)
+        os.environ["ANTHROPIC_MODEL"] = "haiku"
+        assert "starts on" not in screen(start(g, "w-warn")), "ANTHROPIC_MODEL did not win"
+        os.environ.pop("ANTHROPIC_MODEL", None)
+        user_settings({"model": "opus"})
+        assert "starts on" not in screen(start(g, "w-warn"))
+        transcript("w-warn", fable)
+        assert ("starts on " + fable) in screen(start(g, "w-warn", "resume"))
+        assert "starts on" not in screen(start(g, "w-warn", "compact"))
+        # ⛔ the payload's own `model` wins over settings and transcript (MAC, measured 2026-12-11:
+        # `claude --model sonnet` with settings "fable" was warned "starts on fable")
+        user_settings({"model": "fable"})
+        transcript("w-warn")
+        assert "starts on" not in screen(start(g, "w-warn", model="claude-sonnet-5-5")), (
+            "the settings key beat the model the session actually started on")
+        user_settings({"model": "opus"})
+        assert ("starts on " + fable) in screen(start(g, "w-warn", model=fable)), (
+            "a dear model named by the payload was not warned")
+        transcript("w-warn", fable)
+        assert "starts on" not in screen(start(g, "w-warn", "resume", model="claude-sonnet-5-5")), (
+            "a resume onto a cheap model was warned from the old transcript")
+        user_settings({})
+
+    try:
+        scenarios(gate)
+        with open(repo_path("hooks", "hooks.json"), encoding="utf-8") as f:
+            hk = json.load(f)["hooks"]
+        assert "PostModelSwitch" in hk and "dispatch_gate.py" in hk["PostModelSwitch"][0]["hooks"][0]["command"]
+        assert "PreModelSwitch" not in hk, "PreModelSwitch is registered (VS Code refuses its ask)"
+
+        # ⛔ MUTATIONS: each guard removed must make the scenarios fail, by its own assertion.
+        with open(repo_path("hooks", "dispatch_gate.py"), encoding="utf-8") as f:
+            src = f.read()
+        cuts = {
+            "switch recorded": ('        put_state(sdir, sid, "model-current", "%s\\n%s" % (to.strip(), model_epoch(sdir, sid)))\n',
+                                "        pass\n"),
+            "current preferred": ("        model = cur[0]\n", "        model = newest_model(payload.get(\"transcript_path\"))\n"),
+            "current epoch": ("    fresh = bool(cur and len(cur) > 1 and cur[0] and cur[1] == epoch)",
+                              "    fresh = bool(cur and cur[0])"),
+            "prompt hold": ("    if hold:\n        print(json.dumps({\"decision\": \"block\"",
+                            "    if False:\n        print(json.dumps({\"decision\": \"block\""),
+            "resent settles": ('answered" % (held[0], epoch))\n            model_reminder(payload, root, sdir, cfg, resent=model)\n',
+                               'answered" % (held[0], epoch))\n            pass\n'),
+            "resent model used": ("    model = resent or newest_model(payload.get(\"transcript_path\"))",
+                                  "    model = newest_model(payload.get(\"transcript_path\"))"),
+            "answerable": ("    if not can_answer(sdir, sid, mode):\n        return None\n    epoch = model_epoch(sdir, sid)",
+                           "    if False:\n        return None\n    epoch = model_epoch(sdir, sid)"),
+            "unwritable hold": ('    if not put_state(sdir, sid, "model-prompt-held", "%s\\n%s" % (model, epoch)):',
+                                '    if not put_state(sdir, sid, "model-prompt-held", "%s\\n%s" % (model, epoch)) and False:'),
+            "clear never held": ('        if not last or (last == "clear" and not fresh) or same_model(last, model):',
+                                 '        if not last or same_model(last, model):'),
+            "sub-agent switch": ('    if payload.get("hook_event_name") != "PostModelSwitch" or not sid or payload.get("agent_id"):',
+                                 '    if payload.get("hook_event_name") != "PostModelSwitch" or not sid:'),
+            "drop at start": ('            drop_state(sdir, payload.get("session_id"), "model-current")\n',
+                              "            pass\n"),
+            "F1 fresh switch": ('        if not last or (last == "clear" and not fresh) or same_model(last, model):',
+                                '        if not last or last == "clear" or same_model(last, model):'),
+            "F2 drop on switch": ('        drop_state(sdir, sid, "model-prompt-held")\n        put_state(sdir, sid, "model-current"',
+                                  '        put_state(sdir, sid, "model-current"'),
+            "F3 settle cheap": ("        if fresh:\n            model_reminder(payload, root, sdir, cfg, resent=model)\n",
+                                "        pass\n"),
+            "F4 same model": ('        if same_model(last, model):\n            return None\n        if last == "clear":',
+                              '        if last == model:\n            return None\n        if last == "clear":'),
+            "F5 clear keeps": ('        if payload.get("source") in ("startup", "resume") and not payload.get("agent_id"):\n            drop_state(sdir, payload.get("session_id"), "model-current")',
+                               '        if payload.get("source") in ("startup", "resume", "clear") and not payload.get("agent_id"):\n            drop_state(sdir, payload.get("session_id"), "model-current")'),
+            "answered kept": ('            put_state(sdir, sid, "model-prompt-held", "%s\\n%s\\nanswered" % (held[0], epoch))\n',
+                              '            drop_state(sdir, sid, "model-prompt-held")\n'),
+            "held epoch": ('    if held and len(held) > 1 and same_model(held[0], model) and held[1] == epoch:',
+                           '    if held and len(held) > 1 and same_model(held[0], model):'),
+            "held model": ('    if held and len(held) > 1 and same_model(held[0], model) and held[1] == epoch:',
+                           '    if held and len(held) > 1 and held[1] == epoch:'),
+            "start warning": ("    pairs.append(start_model_warning(payload, root, sdir, cfg))", "    pass"),
+        }
+        caught = []
+        for name, (old, new) in cuts.items():
+            assert src.count(old) == 1, "mutation %r no longer matches" % name
+            mutant = types.ModuleType("dispatch_gate_mutant")
+            mutant.__file__ = repo_path("hooks", "dispatch_gate.py")
+            exec(compile(src.replace(old, new), mutant.__file__, "exec"), mutant.__dict__)
+            mutant.keep_clock_running = lambda _sdir: False
+            try:
+                scenarios(mutant)
+            except AssertionError as exc:
+                caught.append("%s: %s" % (name, str(exc).splitlines()[0][:90] if str(exc) else "?"))
+                continue
+            raise AssertionError("mutation %r was not caught" % name)
+        # ⭐ CONTROL: the real gate still passes after all the mutants ran - the catches above
+        # were the mutations, not leftovers.
+        scenarios(gate)
+        if os.environ.get("DG_SHOW_MUTANTS"):
+            print("\n".join(caught))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    print("ok - 0.87.0: a switch onto a dear model holds the next prompt once (re-send keeps it), "
+          "a text-only dear start holds the 2nd prompt, a dear start is warned; PreModelSwitch is "
+          "never answered; unattended, dontAsk, sub-agents, /clear; mutation-checked")
+
+
 def case_session_model_reminder(gate, sdir, root):
     """⭐ 0.86.0: the session's OWN model, checked once per start (ADR 20261210-212950).
 
@@ -3185,11 +3567,10 @@ def case_session_model_reminder(gate, sdir, root):
 
     def transcript(sid, *models):
         path = os.path.join(tdir, sid + ".jsonl")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
-            for m in models:
-                f.write(json.dumps({"type": "assistant",
-                                    "message": {"model": m, "content": []}}) + "\n")
+        text = json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n"
+        for m in models:
+            text += json.dumps({"type": "assistant", "message": {"model": m, "content": []}}) + "\n"
+        write_retry(path, text)
         return path
 
     def call(g, sid, tool="Glob", **extra):
@@ -3214,9 +3595,11 @@ def case_session_model_reminder(gate, sdir, root):
         assert decision(r) == "ask", r
         assert fable in reason(r) and ("$%g" % fable_price) in reason(r) and "$4" in reason(r), \
             reason(r)
-        assert "/model" in reason(r) and "/plugin" in reason(r), reason(r)
-        assert "ALSO the permission prompt for the Glob call" in reason(r), \
+        assert "/model" in reason(r) and "模型價格" in reason(r) and "Model price" in reason(r), reason(r)
+        assert "run this Glob call" in reason(r) and "執行這次 Glob" in reason(r), \
             "the dialog must say it also approves the call it rides on: %r" % (reason(r),)
+        assert reason(r).count("\n") <= 2 and len(reason(r)) < 260, \
+            "the dialog text is long again (the owner saw it cut off): %r" % (reason(r),)
         assert "MODEL-REMIND-ASK" in gitlog(root), gitlog(root)[-300:]
         assert marks("m-over") == ["m-over.model-checked-noepoch"], marks("m-over")
         r = call(gate, "m-over")
@@ -3282,7 +3665,6 @@ def case_session_model_reminder(gate, sdir, root):
         r = call(gate, "m-switch")
         assert decision(r) == "ask" and fable in reason(r), \
             "a switch to a dearer model in mid-session was not asked about: %r" % (r,)
-        assert "next switch" in reason(r), reason(r)
         assert decision(call(gate, "m-switch")) is None, "the switched-to model was asked twice"
         assert decision(call(gate, "m-switch")) is None
         # back under the limit: nothing
@@ -3522,6 +3904,7 @@ def main():
         case_arm_on_stop(gate, sdir, root)
         case_model_price_limit(gate, sdir, root)
         case_session_model_reminder(gate, sdir, root)
+        case_model_switch_and_hold(gate, sdir, root)
         case_session_cwd_is_recorded(gate, sdir, root)
         case_wind_down_on_every_tool(gate, sdir, root)
         case_agent_report_file(gate, sdir, root)

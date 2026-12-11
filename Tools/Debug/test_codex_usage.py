@@ -713,12 +713,42 @@ def case_image_limit(gate, sdir, root, fake_dir, fake):
     print("ok - image limit: read from image_gen's 429, cleared only by image_gen output, reported not refused")
 
 
+def case_windows_sandbox(fake_dir):
+    """Windows: a Codex home with no `[windows]` section in config.toml is reported (measured
+    2026-12-11: such a home refuses every command, "blocked by policy", and still exits 0)."""
+    import codex_usage as c
+    d = os.path.join(fake_dir, "wsb-home")
+    os.makedirs(d, exist_ok=True)
+    cfg = os.path.join(d, "config.toml")
+    if os.path.exists(cfg):
+        os.remove(cfg)
+    if os.name != "nt":
+        assert not c.windows_sandbox_missing(d), "reported off Windows"
+        print("ok - windows sandbox check: silent off Windows")
+        return
+    assert c.windows_sandbox_missing(d), "a home with no config.toml was not reported"
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write('model = "x"\n')
+    assert c.windows_sandbox_missing(d), "a config.toml without [windows] was not reported"
+    with open(cfg, "w", encoding="utf-8") as f:
+        f.write('model = "x"\n\n[windows]\nsandbox = "elevated"\n')
+    assert not c.windows_sandbox_missing(d), "a home with [windows] was reported"
+    assert not c.windows_sandbox_missing(os.path.join(fake_dir, "no-such-home")), "a missing home reported"
+    assert "blocked by policy" in c.WIN_SANDBOX_NOTE and "windows.sandbox" in c.WIN_SANDBOX_NOTE
+    print("ok - windows sandbox check: a home without [windows] is reported, one with it is not")
+
+
 def main():
     fresh_scratch()
     with scratch_dir("state") as sdir, scratch_dir("repo") as root, \
             scratch_dir("fake") as fake_dir, scratch_dir("ext") as ext:
         # The real ~/.codex logs must never reach a case: an empty Codex home by default.
         os.environ["CODEX_HOME"] = os.path.join(fake_dir, "emptyhome")
+        # ...with the [windows] sandbox setting a working Windows home has, so the verdict lines the
+        # cases compare carry no sandbox warning (case_windows_sandbox tests that warning).
+        os.makedirs(os.environ["CODEX_HOME"], exist_ok=True)
+        with open(os.path.join(os.environ["CODEX_HOME"], "config.toml"), "w", encoding="utf-8") as f:
+            f.write('[windows]\nsandbox = "elevated"\n')
         fixture_repo(root)
         os.makedirs(os.path.join(root, ".claude"), exist_ok=True)
         gate = load_gate(sdir)
@@ -739,6 +769,7 @@ def main():
         case_codex_home(gate, sdir, root, fake_dir, fake)
         case_limits(gate, sdir, root, fake_dir, fake)
         case_image_limit(gate, sdir, root, fake_dir, fake)
+        case_windows_sandbox(fake_dir)
     print("ok - codex usage: all cases passed")
     return 0
 

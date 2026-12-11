@@ -832,6 +832,37 @@ def verdict(sdir, now=None, home=None):
 
 USAGE_ERROR = 64          # a bad --codex-home: distinct from every verdict word's exit code
 
+_WIN_SECTION = re.compile(r"^\s*\[windows\]\s*$", re.M)
+
+
+def windows_sandbox_missing(home):
+    """Windows only: True when this Codex home's config.toml has no `[windows]` section.
+
+    ⛔ Measured 2026-12-11 (codex-cli 0.170/0.172, Windows Server 2022, reported by Apo-A2 and seen
+    by WIN): a home without it runs with "Windows sandbox selection: disabled", and with approval
+    `never` Codex refuses EVERY command ("rejected: blocked by policy") - yet exits 0 and writes a
+    confident reply that read nothing. The verdict cannot see that from the usage read, so it says
+    so beside the word. Never changes the word or the exit code.
+    """
+    if os.name != "nt":
+        return False
+    home = home or default_home()
+    if not os.path.isdir(home):
+        return False
+    try:
+        with open(os.path.join(home, "config.toml"), encoding="utf-8") as f:
+            return not _WIN_SECTION.search(f.read())
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+WIN_SANDBOX_NOTE = ("| windows sandbox: MISSING in this CODEX_HOME's config.toml - Codex would refuse every "
+                    "command (\"blocked by policy\") and still exit 0 with a reply that read nothing: add "
+                    "-c 'windows.sandbox=\"elevated\"' to the call (CodexSwitch `quota` writes it into its "
+                    "homes), and after the run `grep -c \"blocked by policy\" <log>` must be 0")
+
 
 def absolute_home(value):
     """True for a fully qualified directory path: POSIX `/...`, Windows `X:` + a separator (ADR D1a, D7)."""
@@ -865,6 +896,12 @@ def main(argv, sdir):
         out["text"] = out["text"].replace("Codex:", "Codex [%s]:" % home, 1)
     out["until_text"] = _local(rec["until"]) if rec.get("until") else None
     out["limits"] = rec.get("limits") or []
+    try:
+        out["windows_sandbox_missing"] = windows_sandbox_missing(home)
+    except Exception:
+        out["windows_sandbox_missing"] = False
+    if out["windows_sandbox_missing"] and rec.get("word") in ("GO", "PACE"):
+        out["text"] += " " + WIN_SANDBOX_NOTE
     if told == "new":
         out["notice"] = "TELL THE OWNER: " + owner_line(rec)
     elif told == "told":

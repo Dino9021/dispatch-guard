@@ -1,7 +1,7 @@
 {
   "name": "dispatch-guard",
   "description": "Enforces a sub-task dispatch protocol and brakes on usage limits. One sub-task at a time unless the owner approves a count; the plan and every sub-task prompt land on disk before any dispatch; and dispatching is refused outright once the usage window is nearly spent. Also ships the unattended-work skill (how to work for a long stretch with nobody watching) and the cowork skill (several sessions sharing one working tree for one owner), two of whose rules the hook enforces: an append-only record may only grow, and a session sharing a tree with a live peer loads the skill before it writes. And the browser skill: numbered, claimed, labelled Chrome browsers for agents. Needs Claude Code 2.0.56 or later: earlier builds do not know the PostToolUseFailure event this plugin subscribes to, and one unknown event silences every hook of the plugin.",
-  "version": "0.86.2",
+  "version": "0.87.0",
   "license": "MIT",
   "author": {
     "name": "Dino9021"
@@ -26,7 +26,7 @@
     "max_model_price": {
       "type": "number",
       "title": "Model price limit (US$ per million input tokens)",
-      "description": "Default 4. One number for two checks: a sub-agent whose model costs more is refused, or put to you as a dialog; and at the first tool call after a session starts or resumes, a session whose OWN model costs more asks you once whether to keep it - and again every time you switch with /model in mid-session onto a model that costs more (a reminder, never a block - with nobody to answer it is a note instead). Prices come from Anthropic's published pricing page. A large number such as 1000 lifts the price limit for every model the price table knows, for both checks; a model name the table does not know is still refused, and an availableModels allowlist still narrows the limit. An empty, 0 or negative value means 4. The max_model_price key in config.json is no longer read.",
+      "description": "Default 4. One number for two checks: a sub-agent whose model costs more is refused, or put to you as a dialog; and at the first tool call after a session starts or resumes, a session whose OWN model costs more asks you once whether to keep it - and again every time you switch with /model in mid-session onto a model that costs more (a reminder, never a block - with nobody to answer it is a note instead). Since 0.87.0, after a /model or model-picker switch onto such a model the next prompt is held once before that model answers (send it again to keep it), a session that starts on one is warned on screen, and after a text-only first turn the second prompt is held once too. Prices come from Anthropic's published pricing page. A large number such as 1000 lifts the price limit for every model the price table knows, for both checks; a model name the table does not know is still refused, and an availableModels allowlist still narrows the limit. An empty, 0 or negative value means 4. The max_model_price key in config.json is no longer read.",
       "default": 4,
       "min": 0.01
     }

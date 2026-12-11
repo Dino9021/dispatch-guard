@@ -33,6 +33,28 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.87.0
+
+- **換成太貴的模型之後，下一句話先退回一次**（擁有者 2026-12-11：「目標是開始對話時不管做什麼都會先檢查模型，超過 Cost 就擋下來用提示窗問」，
+  以及先前認可的「退回、再送一次就算同意」）。外掛現在接 Claude Code 的 `PostModelSwitch`：用 `/model` 或模型選單（包括新對話送出第一句之前
+  在選單挑模型）換到超過 `max_model_price` 的模型，**下一句話送出時先退回並說明價格**，再送一次就算同意 —— 這時貴的模型還沒回過話，不會照貴的價格計費。
+  換回上限內的模型不退；換走再換回來會再退一次。無人職守、背景執行、`dontAsk` 不退（改在第一次工具呼叫時留說明）。
+  ⛔ 沒有用「換之前跳確認框」（`PreModelSwitch` 的 ask）：在 VS Code 實測，選單和 `/model fable` 都直接被拒絕、沒有任何可以按允許的地方，等於換不了模型。
+- **一開始就是貴模型：開場畫面警告**（擁有者選的做法）。先看 Claude Code 開場時告訴外掛的模型（含 `--model`）；
+  沒有的話，啟動時讀 `ANTHROPIC_MODEL` 或設定檔的 `model`，接續時讀舊紀錄的模型。超過上限就在畫面上顯示一行。
+  （MAC 實測：設定檔寫 `fable`、用 `--model sonnet` 啟動，原本會誤報「一開始就是 fable」。）
+- **第二句話檢查**（擁有者：「好，照你這個邏輯，很讚」）。第一輪只回文字、沒動工具時，第二句話送出時從對話紀錄讀出模型，
+  超過上限又還沒確認過，就把這句話退回並說明；再送一次就算同意。確認框按過（任一邊）、`/clear` 沿用、無人職守時都不退。
+- 0.86.x 的「第一次工具呼叫時問」保留，當作上面都沒擋到時的備援；**框裡的字改成短的中英雙語**（擁有者 2026-12-11：舊的長英文看起來像一般指令許可，最後一行還被截掉）——標題和按鈕是 Claude Code 畫的，外掛只能改框裡的字。退回訊息的說明也改成雙語。
+- 測試：固定檔案的寫入遇到 Windows 暫時鎖檔（`PermissionError`）會重試約 2 秒 —— 之前偶發的 33/34 很可能就是它。
+- ⚠ 沒量過：Linux（沒有測試機；程式是同一份 Python，沒有平台專屬的呼叫）。ADR `Memory/tasks/20261211-130500-price-check-at-prompt/`。
+- **Windows 的 Codex 帳號資料夾少了 `[windows] sandbox` 設定時，Codex 額度判斷會提醒**（Apo-A2 回報、WIN 實測，2026-12-11）。
+  少了這段設定，Codex 每個指令都會被擋（紀錄寫 `blocked by policy`），卻照樣以 0 結束、寫出一份看似完整其實什麼都沒讀的回覆。
+  判斷結果的那一行最後會加上 `| windows sandbox: MISSING ...`（判斷字和結束碼不變）。CodexSwitch 的 `quota` 現在會自動補上這段設定；
+  每次跑完都要檢查紀錄裡 `blocked by policy` 的次數是 0。
+
+---
+
 ## 0.86.2
 
 - **開始或重開 session 時，取消「無人職守」的宣告**（擁有者 2026-12-11）。以前只要某一句 prompt 出現過 無人職守 之類的字，
@@ -3990,6 +4012,38 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.87.0
+
+- **After a switch onto a dear model, the next prompt is held once** (owner, 2026-12-11: check the model first, whatever is
+  done, and stop when it is over the cost limit; the owner had also accepted "held, send again to keep"). The gate now
+  handles Claude Code's `PostModelSwitch`: after a `/model` or model-picker switch (including picking a model in a new
+  session before its first message) onto a model above `max_model_price`, the **next prompt is held with the price**,
+  and sending it again keeps the model - before that model has answered, so nothing is billed at the dear price yet.
+  A switch within the limit is not held; away and back is held again. Unattended, headless and `dontAsk` sessions are
+  not held (the note at the first tool call instead).
+  ⛔ Not a dialog before the switch (`PreModelSwitch` `ask`): measured in VS Code, both the picker and `/model fable` were
+  refused outright with no way to allow - the owner could not switch at all.
+- **A session that starts on a dear model is warned on screen** (the owner's choice): the model the SessionStart payload
+  names comes first (it includes `--model`); without it, startup reads `ANTHROPIC_MODEL` or the settings `model`, resume
+  reads the old transcript. (Measured on the Mac: settings `fable` plus `--model sonnet` used to warn "starts on fable".)
+- **The second prompt is checked** (owner: 「好，照你這個邏輯，很讚」). When the first turn was text only, the second prompt
+  reads the model from the transcript; over the limit and not yet settled, that prompt is held with an explanation, and
+  sending it again keeps the model. Never after a dialog was answered (either way), a `/clear` adoption, or when unattended.
+- 0.86.x's first-tool-call check stays as the fallback; **its text is now short and bilingual** (owner, 2026-12-11: the long
+  English text read like an ordinary command prompt and its last line was cut off) - Claude Code draws the title and
+  buttons, the hook only the text box. The held-prompt text is bilingual too.
+- Tests: fixture writes retry a Windows sharing violation (`PermissionError`) for about 2 s - the likely cause of the
+  earlier occasional 33/34.
+- ⚠ Unmeasured: Linux (no test machine; the same Python, no platform-specific call).
+  ADR `Memory/tasks/20261211-130500-price-check-at-prompt/`.
+- **The Codex verdict warns when a Windows Codex home lacks `[windows] sandbox`** (reported by Apo-A2, measured by WIN,
+  2026-12-11). Without it Codex refuses every command (`blocked by policy` in the log) yet exits 0 with a confident
+  reply that read nothing. The verdict line then ends with `| windows sandbox: MISSING ...` (word and exit code
+  unchanged). CodexSwitch's `quota` now writes the setting into its homes; after every run, `blocked by policy` must
+  count 0 in the log.
 
 ---
 
