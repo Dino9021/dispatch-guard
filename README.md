@@ -424,9 +424,9 @@ python install.py --check    # 只看它會做什麼，不會動任何東西
 
 ⇒ **所以狀態列和 `--watch` 現在是「顯示」，不是「命脈」。** 裝它們是為了讓**人**看得到那一行。
 
-⚠ **API 最多每 `fetch_seconds` 秒問一次（預設 120），
+⚠ **API 最多每 `fetch_seconds` 秒問一次（預設 150，0.89.1 起），
 再加上隨機 `fetch_seconds_jitter` 秒的抖動（預設 30，設 0 就關掉）。**
-兩個都可以在 config 改。預設下實際等待是 120～150 秒。
+兩個都可以在 config 改。預設下實際等待是 150～180 秒。
 抖動永遠是**加上去、不會減** — 設負數會被拒絕並印一行告訴你 —
 所以絕不會低於下限。
 會加抖動是因為：多個 session 的狀態列都是同一個 60 秒節拍，
@@ -434,7 +434,7 @@ python install.py --check    # 只看它會做什麼，不會動任何東西
 那正是把呼叫額度一次燒掉的情況。
 
 ⛔ **下限是程式強制的，不是建議** — 設更小會被拉回來，而且會印一行告訴你。
-⚠ **下限是 120 秒，和預設值同一個數字** —— 設小於 120 的值會被「往上拉回 120」。
+⚠ **下限是 120 秒**（預設 150 比它高一點，擁有者 2026-12-12）—— 設小於 120 的值會被「往上拉回 120」。
 下限在 2026-08-29 調低到 60，只為了讓下面這個說法「可以被實測」；
 ⛔ **2026-08-31 實測結束：60 秒的間隔十分鐘內收到三次 `429`（08:42:59、08:47:30、08:52:01），
 所以改回 120。** 兩次實測合起來才是答案：120 秒下 100 分鐘至少 26 次成功、沒有任何 429，
@@ -1519,7 +1519,7 @@ reset     : ⛔ STALE - armed for 22:18 but the stored reset is now 00:18,
 ```
 
 ⚠ **這個判斷只在「排定的重置時刻還沒到」的時候做。** 過了之後那個值本來就會合法地往前走
-（狀態列每 120～150 秒撈一次），那時候比對會在一切正常的時候發警報。
+（狀態列每 150～180 秒撈一次），那時候比對會在一切正常的時候發警報。
 
 ⛔ **沒有辦法直接認出帳號。** 2026-08-26 實測：`~/.claude/.credentials.json` 和用量端點
 **兩邊都不帶任何帳號識別資訊** — 只有 token、`scopes`、方案類型和數字。
@@ -1596,8 +1596,8 @@ log 會寫 `RUN-FETCH-FAILED` 和原因；防止多個行程同時打、以及�
 ⭐ **它存在的理由是「現在用不到的欄位，就是以後那個問題要的欄位」。** 目前的解析只取兩個百分比，
 其餘全部丟掉；`nimbus_quill` 和 `seven_day_opus` 看起來毫無價值，直到它們變成證據。
 
-⚠ **最多約每天 1.2–1.4 MB。** 實測：一行 2006 位元組（回應本體 1887）；`fetch_seconds` 為 120、
-`fetch_seconds_jitter` 為 30 時平均間隔 135 秒，一天約 640 次，而 720 次是完全沒有 jitter 的上限。
+⚠ **最多約每天 1.0–1.2 MB。** 實測：一行 2006 位元組（回應本體 1887）；`fetch_seconds` 為 150（預設）、
+`fetch_seconds_jitter` 為 30 時平均間隔 165 秒，一天約 520 次，而 576 次是完全沒有 jitter 的上限。
 持續工作一整天才會到這個量，閒置時 `idle_after_min` 會讓 watcher 停止要數字。這是診斷開關 —— 問完
 你要問的問題就關回 `false`。
 ⛔ **位置 1 是 `null` 代表這一列無法歸屬到任何座位**，做統計時必須**排除**，不能當一般資料平均進去。
@@ -2309,15 +2309,15 @@ number lands for a LATER call to read. A dispatch never waits on the network.
 ⇒ **So the statusline and `--watch` are display, not life support.** Install them to put the
 line in front of a human.
 
-⚠ **The API is asked at most once every `fetch_seconds` (default 120) plus a random
+⚠ **The API is asked at most once every `fetch_seconds` (default 150 since 0.89.1) plus a random
 `fetch_seconds_jitter` (default 30, `0` disables it).** Both are config keys; the real wait is
-120–150 s out of the box. The jitter is always **added, never subtracted** — a negative value is
+150–180 s out of the box. The jitter is always **added, never subtracted** — a negative value is
 refused with a line saying so — so the wait can never dip below the floor. It exists because several sessions' status lines all tick on the same 60 s refresh and
 would otherwise drift into lockstep and hit the interval boundary together — which is exactly the
 burst that spends the budget.
 
 ⛔ **The floor is enforced in code, not advisory** — a smaller value is clamped and says so.
-⚠ **The floor is 120 s, the same number as the default** — a config asking for less is clamped
+⚠ **The floor is 120 s** (the default, 150, sits above it - owner 2026-12-12) — a config asking for less is clamped
 **up** to 120. It was lowered to 60 on 2026-08-29 only to make the following claim measurable, and
 ⛔ **the experiment ended on 2026-08-31: a 60 s poll drew three `429`s in ten minutes (08:42:59,
 08:47:30, 08:52:01), so the floor went back to 120.** The two measurements together are the
@@ -3508,7 +3508,7 @@ reset     : ⛔ STALE - armed for 22:18 but the stored reset is now 00:18,
 ```
 
 ⚠ **That test only runs while the armed reset has NOT yet arrived.** Past it the stored value
-advances legitimately (the statusline re-fetches every 120–150 s), so comparing then would
+advances legitimately (the statusline re-fetches every 150–180 s), so comparing then would
 warn while everything was fine.
 
 ⛔ **The account cannot be identified directly.** Measured 2026-08-26: neither
@@ -3602,9 +3602,9 @@ response from the usage endpoint is stored **complete** under `history_dir` as
 parser keeps two percentages and discards the rest; `nimbus_quill` and `seven_day_opus` looked
 worthless right up to the moment they became evidence.
 
-⚠ **At most about 1.2–1.4 MB a day.** Measured: 2006 bytes per line (the body alone is 1887);
-with `fetch_seconds: 120` and `fetch_seconds_jitter: 30` the mean interval is 135 s, so about
-640 fetches a day — 720 is the no-jitter ceiling. Reaching that needs a full day of continuous
+⚠ **At most about 1.0–1.2 MB a day.** Measured: 2006 bytes per line (the body alone is 1887);
+with `fetch_seconds: 150` (the default) and `fetch_seconds_jitter: 30` the mean interval is 165 s, so
+about 520 fetches a day — 576 is the no-jitter ceiling. Reaching that needs a full day of continuous
 work; while nothing is happening, `idle_after_min` stops the watcher asking. It is a
 diagnostic — switch it back to `false` once it has answered your question.
 ⛔ **A `null` in position 1 means the row cannot be attributed to a seat**, and statistics must

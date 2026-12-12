@@ -210,7 +210,7 @@ def due(sdir, cfg, prev, now=None):
     if token_override() or not os.path.exists(os.path.join(sdir, FAILING)):
         return False
     ts = prev.get("ts") if isinstance(prev, dict) else None
-    if isinstance(ts, (int, float)) and now - ts / 1000.0 < cfg.get("fetch_seconds", 120):
+    if isinstance(ts, (int, float)) and now - ts / 1000.0 < cfg.get("fetch_seconds", 150):
         return False
     lock = os.path.join(sdir, DECIDE_LOCK)
     for _ in range(2):

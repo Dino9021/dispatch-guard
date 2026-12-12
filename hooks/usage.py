@@ -212,10 +212,11 @@ DEFAULTS = {
     # How often the API may be asked. ⚠ THE REAL INTERVAL IS THIS PLUS UP TO
     # fetch_seconds_jitter of randomness - see _interval(). See FETCH_FLOOR_SECONDS:
     # values below that floor are clamped, and the reason is not a preference.
-    # ⚠ THE DEFAULT AND THE FLOOR ARE THE SAME NUMBER AGAIN (120). A config asking for less
-    # is clamped UP to 120 and told so on stderr - measured 2026-08-31, a 60 s poll drew
-    # three HTTP 429s in ten minutes on this account. 120 is the floor, not a preference.
-    "fetch_seconds": 120,
+    # ⭐ DEFAULT 150 (owner 2026-12-12, 0.89.1: 「把預設改為基本間隔 150 秒，每次再隨機多等 0 到 30 秒」), so
+    # 150-180 s with the jitter. ⚠ THE FLOOR STAYS 120: a config asking for less than 120 is
+    # clamped UP to 120 and told so on stderr - measured 2026-08-31, a 60 s poll drew three
+    # HTTP 429s in ten minutes on this account. 120 is the floor, not a preference.
+    "fetch_seconds": 150,
     # Randomness ADDED to every interval, never subtracted. 0 disables it. See _interval()
     # for why it is not merely politeness, and config() for the two things it is clamped
     # against.
@@ -497,9 +498,10 @@ def config(sdir):
     # "debug": {"API_response_usage": true} every successful fetch appends the WHOLE
     # response body to <history_dir>/API_response_usage_<stamp>.jsonl, rotated rather than
     # trimmed. ⚠ COST, MEASURED: a whole line is 2006 bytes (the body alone 1887), and
-    # fetch_seconds 120 with fetch_seconds_jitter 30 gives a MEAN interval of 135 s - about
-    # 640 lines a day, where 720 would be the no-jitter ceiling. So AT MOST ABOUT
-    # 1.2-1.4 MB A DAY, and only across a full day of continuous work: while nothing is
+    # fetch_seconds 150 with fetch_seconds_jitter 30 gives a MEAN interval of 165 s - about
+    # 520 lines a day, where 576 would be the no-jitter ceiling. So AT MOST ABOUT
+    # 1.0-1.2 MB A DAY (at the 0.89.0 default of 120 it was 1.2-1.4), and only across a full
+    # day of continuous work: while nothing is
     # happening, idle_after_min stops the watcher asking at all.
     # ⛔ AN EARLIER VERSION OF THIS COMMENT SAID "2.9 KB a response, about 2 MB a day" AND
     # WAS WRONG BY ROUGHLY 60%. 2.9 KB was the size of a capture FILE - a wrapper around a
@@ -583,7 +585,7 @@ OAUTH_BETA = "oauth-2025-04-20"
 FETCH_TIMEOUT = 5
 
 # ⛔ THE FLOOR IS 120 AGAIN, AND THIS TIME IT IS A MEASUREMENT RATHER THAN A CITATION.
-# The floor equals DEFAULTS["fetch_seconds"]: anything under 120 in a config is clamped UP
+# (Since 0.89.1 the DEFAULT is 150, above the floor - owner 2026-12-12.) Anything under 120 in a config is clamped UP
 # to 120, and the clamp says so on stderr. ⚠ NOT A TUNING PARAMETER. The 2026-08-29
 # experiment that lowered it to 60 is OVER and it ENDED THE WAY ITS OWN STOP RULE SAID:
 #
@@ -2997,7 +2999,7 @@ def verdict(sdir, cfg, now=None, data=None, cheap=False):
         level, driver = five_level, "5h"
 
     stale = " [data %d min old - may understate]" % age_min if age_min > cfg["stale_min"] else ""
-    blocked = rate_limit_note(sdir, cfg.get("fetch_seconds", 120)) if stale and sdir else None
+    blocked = rate_limit_note(sdir, cfg.get("fetch_seconds", 150)) if stale and sdir else None
     if blocked:
         stale = stale[:-1] + "; " + blocked + "]"
 
@@ -3545,7 +3547,7 @@ def _dispatch_in_flight_min(sdir, now=None):
     ⭐ THE GATE WRITES state/<session>.slotN WHEN A DISPATCH STARTS and removes it on the
     dispatch's PostToolUse (a background agent's: on its SubagentStop, and its own hooks keep
     the file's mtime fresh meanwhile), so an open slot is proof work is happening NOW with no hook in
-    between. Reporting activity keeps the watcher on its NORMAL 120 s cadence - it does not
+    between. Reporting activity keeps the watcher on its NORMAL fetch_seconds cadence - it does not
     poll one bit faster, so it cannot spend the endpoint's tiny call budget.
 
     ⛔ CAPPED AT slot_ttl_min - THE SAME CLOCK claim_slot() USES TO RECLAIM A DEAD SLOT. A
@@ -4180,6 +4182,9 @@ def selftest():
     # that drew three 429s on 2026-08-31 - so it would have stayed green through exactly
     # the regression it exists to catch.
     tmp = tempfile.mkdtemp()
+    # ⭐ 0.89.1, owner 2026-12-12: the DEFAULT is 150, the floor stays 120.
+    assert DEFAULTS["fetch_seconds"] == 150 and config(tmp)["fetch_seconds"] == 150, \
+        config(tmp)["fetch_seconds"]
     for asked in (30, 60, 119):
         with open(os.path.join(tmp, "config.json"), "w", encoding="utf-8") as f:
             json.dump({"fetch_seconds": asked}, f)

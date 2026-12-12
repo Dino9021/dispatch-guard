@@ -33,6 +33,14 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.89.1
+
+- **查詢用量伺服器的預設間隔改成 150 秒**（擁有者 2026-12-12：「把預設改為基本間隔 150 秒，每次再隨機多等 0 到 30 秒」），
+  所以實際是每 150～180 秒查一次（原本 120～150 秒）。最短間隔仍是 120 秒，設更小會被拉回 120。自己在 config.json 設過
+  `fetch_seconds` 的照舊。`usage.py --selftest` 加了檢查預設值是 150。
+- **測試修正（WIN，5cdc07a）**：Windows 上 `Tools/Debug/test_watcher_move.py` 每跑一次就留下一個背景的監看程式（只結束了父程序）；
+  現在連同子程序一起結束，並檢查它真的停了。只影響測試。
+
 ## 0.89.0
 
 - **用量伺服器擋住時，改用 Claude Code 自己的 `/usage` 讀用量，每 5 分鐘最多一次**（擁有者 2026-12-12：「A, 5分鐘跑一次」、
@@ -4073,6 +4081,14 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.89.1
+
+- **The usage endpoint's default interval is now 150 s** (owner 2026-12-12: 「把預設改為基本間隔 150 秒，每次再隨機多等 0 到 30 秒」),
+  so 150-180 s with the jitter (was 120-150 s). The floor stays 120 s; a smaller value is clamped up to 120. A
+  `fetch_seconds` set in config.json is unchanged. `usage.py --selftest` now asserts the default is 150.
+- **Test fix (WIN, 5cdc07a):** on Windows `Tools/Debug/test_watcher_move.py` left one background watcher behind per run
+  (only the parent was killed); it now ends the whole tree and checks that it stopped. Tests only.
 
 ## 0.89.0
 

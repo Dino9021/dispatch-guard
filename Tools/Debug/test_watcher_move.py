@@ -79,6 +79,16 @@ def decision(base, copies, listing, state):
     print("  decision: stale moves, installed stays, no usage.py -> stays, no listing -> stays")
 
 
+def stop(p):
+    """End the watcher AND what it started (the Windows branch moves onto a child process)."""
+    if os.name == "nt":
+        subprocess.call(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        p.kill()
+    p.wait(timeout=30)
+
+
 def move(base, copies, state):
     env = dict(os.environ, CLAUDE_CONFIG_DIR=base)
     old = copies["0.0.1"]
@@ -112,8 +122,13 @@ def move(base, copies, state):
                     "the same pid is not running the installed copy: %r" % ps
             assert log.count("WATCHER-MOVED") == 1, "it moved more than once: %r" % log
         finally:
-            p.kill()
-            p.wait(timeout=30)
+            stop(p)
+        # ⛔ WINDOWS: the moved watcher is a CHILD of p (subprocess.call), and p.kill() ends only p -
+        # the child ran on for ever (measured 2026-12-12: one leaked watcher per test_all run). It
+        # writes into the same file, so a file that still grows proves a survivor.
+        size = os.path.getsize(out_path)
+        time.sleep(6)
+        assert os.path.getsize(out_path) == size, "a watcher still runs after the test stopped it"
     print("  move: hand-over line, WATCHER-MOVED, %s" % (
         "same pid now on 0.0.2" if os.name != "nt" else "child running (Windows branch)"))
 

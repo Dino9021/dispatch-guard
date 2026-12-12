@@ -2064,7 +2064,7 @@ def stale_alarm_note(sdir, cfg, state):
     account explains that.
 
     ⛔ WHY IT IS CONDITIONAL ON `now < armed_for_reset`. Past the reset the stored value
-    moves on legitimately - the statusline re-fetches every 120-150 s, so by the time the
+    moves on legitimately - the statusline re-fetches every 150-180 s, so by the time the
     alarm fires at reset+offset the record has usually advanced a whole window. Comparing
     then would warn on the healthy path, and a warning that fires when nothing is wrong is
     a warning nobody reads.
