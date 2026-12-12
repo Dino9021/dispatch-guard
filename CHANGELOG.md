@@ -33,6 +33,12 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.90.2
+
+- **browser skill 加了「在背景分頁操作」一節**（擁有者 2026-12-12：CE-1 分享的 8 點裡寫通用的幾點）：背景分頁要開模擬焦點才能上傳／打字；
+  兩個腳本連同一個瀏覽器會搶下載資料夾（附解法）；點網頁元素不點座標。真人驗證那一點擁有者決定不寫。Gemini、Copilot 等特定網站的操作細節
+  留在 ClassExam，不放進公開的 skill。只改說明文件。
+
 ## 0.90.1
 
 - **用量伺服器擋住時，監看畫面不再把備援讀到的新數字顯示成 `--`**（擁有者 2026-12-12 截圖：13:36 監看畫面全是 `--` 和 🚫，
@@ -4100,6 +4106,13 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.90.2
+
+- **The browser skill gains "Working in a background tab"** (owner 2026-12-12: of the eight points ClassExam's CE-1 shared,
+  the general ones): focus emulation for uploads and typing in a background tab; two scripts on one browser fight
+  over the download folder (with the fix); click the element, not a position. The human-check point was left out by the owner. Site
+  recipes (Gemini, Copilot selectors) stay in ClassExam, out of the public skill. Documentation only.
 
 ## 0.90.1
 

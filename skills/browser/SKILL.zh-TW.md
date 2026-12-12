@@ -100,3 +100,15 @@ const { chromium } = require('playwright-core');
 - **hung（卡住）。** 沒回應或關不掉的瀏覽器，在 `list` 裡標成 `hung`。工具什麼都不會強制結束。卡住的 A 瀏覽器會留到它的 Chrome 自己結束；卡住的 M 瀏覽器由擁有者去關。
 - **macOS：關掉視窗不會結束 Chrome。** 它會在背景繼續執行、沒有視窗，`list` 會顯示那個 M 編號 `open`、`tabs 0`。擁有者要先讓那個視窗在最前面，再按 ⌘Q 才會結束；之後 `list` 才顯示 `closed`。
 - **被拒絕代表規則在運作。** 讀拒絕訊息：它會說是誰持有、缺了哪個參數，或該跑哪個指令。
+
+## 在背景分頁操作（ClassExam 的 CE-1 實測，2026-12-12）
+
+- **背景分頁要明確設定才會當成有焦點。** 擁有者沒在看的分頁裡，上傳、打字、按 Enter 可能沒反應。在腳本裡加：
+  `const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });`，就能正常操作，視窗也不會跳到前面（規則 8）。
+- **兩個腳本連同一個瀏覽器時，會搶下載資料夾。** 每個用 CDP 連上的 Playwright 都會把 Chrome 的下載位置改成它**自己的**暫存資料夾，
+  斷線時刪掉；第二個腳本一連上，另一個長時間下載的腳本 `download.saveAs` 就出現 ENOENT。每次下載前自己指定資料夾，再用 id 取檔：
+  `const bcdp = await browser.newBrowserCDPSession();
+  await bcdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: MYDIR, eventsEnabled: true });`，
+  等到 `Browser.downloadProgress` 事件的 `state` 是 `'completed'`，取 `MYDIR/<guid>`。
+- **點網頁元素，不要點螢幕座標：** `await el.evaluate((e) => e.click())`。用座標點曾經點到廣告。跳出預期外的視窗、或被導到別的網站時就停下來。

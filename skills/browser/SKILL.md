@@ -104,3 +104,18 @@ const { chromium } = require('playwright-core');
 - **Hung.** A browser that does not answer, or does not close, is marked `hung` in `list`. The tool never kills anything. An A browser that is hung stays until its Chrome exits. A hung M browser is the owner's to close.
 - **macOS: closing the window does not quit Chrome.** It keeps running with no window, and `list` shows the M number `open` with `tabs 0`. The owner ends it with Cmd+Q, with that window in front; then `list` shows `closed`.
 - **Refusals are the rule working.** Read the message. It names the holder, the missing argument, or the command that fixes it.
+
+## Working in a background tab (measured by ClassExam's CE-1, 2026-12-12)
+
+- **A background tab acts as focused only when told to.** Uploads, typing and Enter can fail in a tab the owner is not
+  looking at. In your script: `const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });` - then it works, and nothing comes to the
+  front (rule 8).
+- **Two scripts on one browser fight over the download folder.** Every Playwright client that connects over CDP points
+  Chrome's downloads at ITS OWN temporary folder, deleted when it disconnects; a second script connecting made a
+  long-running downloader's `download.saveAs` fail with ENOENT. Set the folder yourself right before each download and
+  collect the file by its id: `const bcdp = await browser.newBrowserCDPSession();
+  await bcdp.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: MYDIR, eventsEnabled: true });`
+  then wait for a `Browser.downloadProgress` event with `state: 'completed'` and take `MYDIR/<guid>`.
+- **Click the element, not a screen position:** `await el.evaluate((e) => e.click())`. A positional click once landed on
+  an ad overlay. Stop on an unexpected popup or a navigation to another site.
