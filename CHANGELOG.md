@@ -33,6 +33,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.90.0
+
+- **一個角色只用一個需要人登入（M）的瀏覽器，其他網站在裡面開分頁**（擁有者 2026-12-12：「剛剛代理還是開了多個瀏覽器，而不是開一個瀏覽器用多個 tab」，
+  選 A；ADR `Memory/tasks/20261212-124500-browser-one-per-role/`，一輪審查通過）。實測：ClassExam 的 CE-1 用一行指令替 Gemini 和 Copilot
+  各開了一個 M 瀏覽器（9402、9411），因為 browser skill 第 6 條寫「M 的編號就是帳號」。其實一個 profile 可以同時登入好幾個網站。
+  - skill 第 6 條、表格和 README 改寫：一個編號是一個角色要用的所有登入；同一個角色的下一個網站在原本的瀏覽器登入、開分頁。
+  - `open --kind M` 和 `claim`：同一個角色已經持有另一個 M 瀏覽器時會拒絕，訊息直接說怎麼在原本的瀏覽器開分頁、新 session 繼續用原本那個、
+    不用的要先 `release`。只有同一個網站要第二個帳號、又不能同時登入時，加 `--second "<原因>"` 才放行（空白原因會被拒），記在
+    `browsers/second-m.log`。檢查在登記檔的鎖裡做，同一個角色同時開兩個也不會都過。不同角色仍各用各的瀏覽器。
+  - 測試：`test_browser.py` 加了六個案例；拿掉 open 或 claim 的檢查，測試都會失敗。
+
 ## 0.89.1
 
 - **查詢用量伺服器的預設間隔改成 150 秒**（擁有者 2026-12-12：「把預設改為基本間隔 150 秒，每次再隨機多等 0 到 30 秒」），
@@ -4081,6 +4092,21 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.90.0
+
+- **One role, one human-interactive (M) browser: its other sites are tabs in it** (owner 2026-12-12: 「剛剛代理還是開了多個瀏覽器，
+  而不是開一個瀏覽器用多個 tab」, option A; ADR `Memory/tasks/20261212-124500-browser-one-per-role/`, one review round). Measured:
+  ClassExam's CE-1 opened one M browser for Gemini and another for Copilot (9402, 9411) in one command, because skill rule 6
+  said "An M number is an account" - while one profile holds several sites' sign-ins at once.
+  - Skill rule 6, its table and the README: a number holds the sign-ins one role uses; the role's next site is signed in and
+    opened as a tab in the browser it already holds.
+  - `open --kind M` and `claim` refuse a role that already holds another M browser; the message says how to open a tab there,
+    that a new session carries on with that browser, and to `release` one no longer needed. Only when the same site needs a
+    second account that cannot sign in beside the first does `--second "<why>"` let it through (a blank reason is refused),
+    logged to `browsers/second-m.log`. Checked under the registry lock, so two parallel calls of one role cannot both pass.
+    Different roles still use their own browsers.
+  - Tests: six cases in `test_browser.py`; removing the open or the claim check fails them.
 
 ## 0.89.1
 

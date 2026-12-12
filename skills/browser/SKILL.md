@@ -15,7 +15,7 @@ Design and the owner's decisions: `Memory/tasks/20261204-083500-browser-standard
 |---|---|---|
 | For | pages the owner signs in to, human checks (CAPTCHA, MFA) | everything an agent can do alone |
 | Window | visible, maximized | headless (`--show` to see it) |
-| Profile | kept for ever, one per number: the number IS the account | fresh each time, in YOUR scratch folder |
+| Profile | kept for ever, one per number: the sign-ins one role uses, several sites in one browser | fresh each time, in YOUR scratch folder |
 | Default range | 9400-9449 | 9450-9499 |
 | Who closes it | **nobody by default**: `release` labels its tabs `閒置` and it stays open for the next holder; the owner closes it if they want | `release` closes it |
 
@@ -30,7 +30,12 @@ Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json
 5. **Release as soon as your browser work is done.**
    - **M:** every tab becomes `閒置` and the browser STAYS OPEN, signed in, for its next holder (`claim` it). The tool never closes an M browser (owner 2026-12-04: 「改成用完不要關閉吧! 留著，沒用到的改成閒置，不要開開關關的」; 0.84.5 closed it, 0.84.7 reverted that). Only the holder can release it; anyone else is refused. Do not prompt the owner about idle windows.
    - **A:** it closes.
-6. **An M number is an account.** Name it: `--port <n>` or `--note <account>`. The tool never picks an M number for you. When you open a new M slot, record the account in `--note`.
+6. **One role, ONE M browser: every other site is a TAB in it, not another browser** (owner 2026-12-12). One profile holds
+   several sites' sign-ins at once (Google, Microsoft, ...), so sign in to the next site in the browser you already hold
+   and open it with `browser.contexts()[0].newPage()` in your `run` script. Name the number: `--port <n>` or
+   `--note <text>`; the tool never picks an M number for you, and `--note` records what the owner signed in there.
+   `open --kind M` and `claim` refuse a role that already holds another M browser. Only when the same site needs a
+   second account that cannot sign in beside the first, add `--second "<why>"` (logged to `browsers/second-m.log`).
 7. **An A browser needs `--scratch <your scratch folder>`.** That is rule 8 of your prompt, or the SessionStart note. Its profile is created there fresh. After `release` prints `profile ready for cleanup: <path>`, delete that path with `scratch_clean.py`. If it prints `STILL IN USE`, do not clean it.
 8. **Never bring a browser window or tab to the front** (owner 2026-12-04: a window that jumps forward interrupts what they are typing). No `page.bringToFront()`, no CDP `Target.activateTarget` / `Page.bringToFront`, no `open -a` or `osascript ... activate` on Chrome. Work in the background; the owner switches to the window when they want it. Opening an M browser may come forward on macOS; the owner accepted that (it is when they sign in).
 

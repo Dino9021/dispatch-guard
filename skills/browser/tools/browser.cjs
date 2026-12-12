@@ -1,9 +1,9 @@
 // Numbered, claimed, labelled browsers for agents (dispatch-guard `browser`, 0.84.0).
 // ADR Memory/tasks/20261204-083500-browser-standard/ADR.md (accepted by owner ruling after three review rounds).
 //
-//   node browser.cjs open --kind M --role <role> (--port <n> | --note <account>) [--note <text>] [--chrome-arg <a>]...
+//   node browser.cjs open --kind M --role <role> (--port <n> | --note <account>) [--note <text>] [--second "<why>"] [--chrome-arg <a>]...
 //   node browser.cjs open --kind A --role <role> --scratch <your scratch dir> [--port <n>] [--show] [--chrome-arg <a>]...
-//   node browser.cjs claim   <port> --role <role> [--take-over "<why>"]
+//   node browser.cjs claim   <port> --role <role> [--take-over "<why>"] [--second "<why>"]
 //   node browser.cjs label   <port> --role <role> [--url-part <text>]
 //   node browser.cjs run     <port> --role <role> <script> [args...]
 //   node browser.cjs release <port> --role <role>
@@ -44,6 +44,7 @@ const BROWSERS = () => path.join(HOME_DIR(), 'browsers');
 const REGISTRY = () => path.join(BROWSERS(), 'registry.json');
 const LOCK = () => path.join(BROWSERS(), 'registry.lock');
 const TAKEOVER_LOG = () => path.join(BROWSERS(), 'take-over.log');
+const SECOND_M_LOG = () => path.join(BROWSERS(), 'second-m.log');
 const KEEPER_PID = (port) => path.join(BROWSERS(), 'keeper-' + port + '.pid');
 const M_PROFILE = (port) => path.join(BROWSERS(), 'profiles', String(port));
 
@@ -251,6 +252,9 @@ function processList() {
 // A process whose command line cannot be read (another user's) is not counted; doctor reports how many.
 function profileHeld(profile, procs) {
   if (!procs) return true;
+  // ⚠ No profile recorded: nothing can be holding it. WIN measured 2026-12-12: Windows lower-cased a null and threw,
+  // taking every command that refreshes the registry down with it (POSIX's includes(null) only looked for "null").
+  if (!profile) return false;
   const want = WIN ? profile.toLowerCase() : profile;
   return procs.some((p) => p.cmd && (WIN ? p.cmd.toLowerCase() : p.cmd).includes(want));
 }
@@ -549,6 +553,33 @@ function checkScratch(dir) {
   return dir;
 }
 
+// ⭐ ONE ROLE, ONE M BROWSER (0.90.0, owner 2026-12-12 option A; ADR Memory/tasks/20261212-124500-browser-one-per-role/).
+// A role keeps every site it drives as TABS of the one M browser it holds: one profile holds several sites' sign-ins
+// (M9410 held six Google accounts; ClassExam's 9402 ran Gemini and Copilot as two tabs). Measured 2026-12-12: CE-1 opened
+// M9402 for Gemini and M9411 for Copilot in one command, because rule 6 said "an M number is an account".
+// ⇒ `open --kind M` and `claim` of an M refuse a role that already holds ANOTHER live M (open or pending), unless
+// --second "<why>" says why the same browser cannot do it; that is logged to second-m.log. Checked under the registry
+// lock, in the same write that reserves or claims, so two parallel calls of one role cannot both pass. A cooperative
+// guard keyed on the role string, not a security control. Roles still keep separate browsers (requirement 2, D3).
+function guardSecondM(g, role, port, a, verb) {
+  const held = Object.values(g.entries).filter((x) => x.kind === 'M' && x.role === role && String(x.port) !== String(port)
+    && (x.state === 'open' || x.state === 'pending'));
+  if (!held.length) return;
+  const h = held[0];
+  if (h.state === 'pending') refuse(role + ' is opening M' + h.port + ' right now. Wait 60 s, run "list", and use that browser.');
+  if (a.second === undefined) {
+    refuse(role + ' already holds M' + h.port + (h.note ? ' (' + h.note + ')' : '') + '. One role keeps ALL its sites as TABS of its '
+      + 'one M browser: sign in to this site there too, and open it from your script with '
+      + '"run ' + h.port + ' --role ' + role + ' <script>" and `await browser.contexts()[0].newPage()`. A new session of ' + role
+      + ' simply carries on with M' + h.port + '. If you are done with M' + h.port + ', "release ' + h.port + ' --role ' + role
+      + '" it first. A second M browser only when the same site needs another account that cannot sign in beside the '
+      + 'first: add --second "<why>".');
+  }
+  if (!String(a.second).trim()) refuse('--second needs a reason: why M' + h.port + ' cannot do it.');
+  fs.appendFileSync(SECOND_M_LOG(), JSON.stringify({ time: iso(now()), verb, port: Number(port), role, session: a.session || null,
+    holds: held.map((x) => x.port), why: a.second, note: a.note || null }) + '\n');
+}
+
 async function cmdOpen(a) {
   const role = needRole(a);
   const kind = a.kind;
@@ -569,7 +600,7 @@ async function cmdOpen(a) {
       if (hit.length !== 1) refuse(hit.length ? 'several M numbers match --note ' + a.note + ': ' + hit.map((e) => e.port).join(', ') + '. Name --port.' : 'no M number has the note "' + a.note + '". Name --port for a new account slot.');
       port = hit[0].port;
     }
-    if (!port) refuse('open --kind M must name --port <n> or --note <account>: an M number is an account, so the tool never picks one.');
+    if (!port) refuse('open --kind M must name --port <n> or --note <account>: an M number is a profile of sign-ins the owner made, so the tool never picks one.');
     if (kindOfPort(port, r) !== 'M') refuse('port ' + port + ' is not in the M range ' + r.M.join('-') + '.');
     profile = M_PROFILE(port);
   } else {
@@ -602,6 +633,7 @@ async function cmdOpen(a) {
   update((g) => {
     const e = g.entries[String(port)];
     if (e && e.state !== 'closed') refuse('number ' + port + ' was taken meanwhile by ' + (e.role || '?') + '.');
+    if (kind === 'M') guardSecondM(g, role, port, a, 'open');
     g.entries[String(port)] = { port, kind, state: 'pending', role, who: assignWho(g, role), session: a.session || null, ws: null,
       profile: profile || null, note: a.note || (e && e.note) || null, since: now() };
   });
@@ -680,6 +712,7 @@ async function cmdClaim(port, a) {
   update((g) => {
     const x = g.entries[String(e.port)];
     if (!x || x.state !== 'open' || x.ws !== e.ws || (x.role && x.role !== role && !take)) refuse('number ' + e.port + ' changed meanwhile; try again.');
+    if (x.kind === 'M' && x.role !== role) guardSecondM(g, role, e.port, a, take ? 'take-over' : 'claim');
     if (take) fs.appendFileSync(TAKEOVER_LOG(), JSON.stringify({ time: iso(now()), port: e.port, from: x.role, fromSession: x.session, to: role, toSession: a.session || null, why: a.takeOver }) + '\n');
     Object.assign(x, { role, who: assignWho(g, role), session: a.session || x.session, since: now() });
     e.who = x.who;

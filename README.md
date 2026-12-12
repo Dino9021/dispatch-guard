@@ -853,7 +853,7 @@ PowerShell 安裝說明裝好。
 代理要用瀏覽器時（Playwright、Chrome、要擁有者登入或通過真人驗證的頁面），一律用
 `skills/browser/tools/browser.cjs` 開「有編號」的 Chrome，不自己開、也不讓 Playwright 開：
 
-- **M（真人互動）**：看得到的視窗，profile 永久保留，**一個編號就是一個帳號**。代理用完 `release` 只把分頁標成 `閒置`，
+- **M（真人互動）**：看得到的視窗，profile 永久保留，**一個編號是一個角色要用的所有登入；同一個角色的其他網站在同一個瀏覽器開分頁**，要開第二個 M 瀏覽器會被拒絕，除非用 `--second "<原因>"` 說明（0.90.0）。代理用完 `release` 只把分頁標成 `閒置`，
   瀏覽器留著、保持登入，等下一個持有者；**工具不關 M 瀏覽器**（0.84.5 曾改成用完就關，擁有者當天撤回，0.84.7）。
 - **A（全自動）**：無頭，profile 每次全新、放在呼叫者自己的暫存資料夾；用完 `release` 會關掉。
 - **登記**：一個編號同時只屬於一個角色；別人的編號要先傳訊息，真的必要才 `--take-over`（會留紀錄）。
@@ -2785,7 +2785,7 @@ An agent that needs a browser (Playwright, Chrome, a page the owner must sign in
 NUMBERED Chrome with `skills/browser/tools/browser.cjs`. It never launches one itself, and never lets Playwright
 launch one:
 
-- **M (human-interactive)**: a visible window with a profile kept for ever. **A number is an account.** On `release`
+- **M (human-interactive)**: a visible window with a profile kept for ever. **A number holds the sign-ins one role uses; that role's other sites are tabs in the same browser**, and a second M browser for the role is refused unless `--second "<why>"` says why (0.90.0). On `release`
   the tabs are labelled `閒置` and the browser stays open and signed in for its next holder. **The tool never closes an
   M browser** (0.84.5 closed it on release; the owner reverted that the same day, 0.84.7).
 - **A (automatic)**: headless, with a fresh profile in the caller's own scratch folder. `release` closes it.

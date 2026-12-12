@@ -346,6 +346,47 @@ def main():
             assert r.returncode == 0 and "claimed M9380" in r.stdout, (r.stdout, r.stderr)
             ok("test_release_m_labels_idle_not_closed (+ M number named, not picked; close of M refused)")
 
+            # --- 0.90.0: one role, one M browser - its other sites are tabs (owner 2026-12-12, option A)
+            r = tool("open", "--kind", "M", "--role", "G2", "--port", 9381, "--note", "other-site")
+            refused(r, "already holds M9380")
+            assert "--second" in r.stderr and "newPage()" in r.stderr, r.stderr
+            assert "9381" not in registry(), registry().keys()
+            r = tool("open", "--kind", "M", "--role", "G3", "--port", 9381, "--note", "g3-site")
+            assert r.returncode == 0 and "opened M9381" in r.stdout, (r.stdout, r.stderr)
+            ok("test_second_m_refused_for_the_same_role_only (another role opens its own)")
+            r = tool("release", 9381, "--role", "G3")
+            assert r.returncode == 0, (r.stdout, r.stderr)
+            refused(tool("claim", 9381, "--role", "G2"), "already holds M9380")
+            ok("test_second_m_refused_on_claim_too")
+            refused(tool("claim", 9381, "--role", "G2", "--second", "  "), "needs a reason")
+            r = tool("claim", 9381, "--role", "G2", "--second", "a second account of the same site")
+            assert r.returncode == 0 and "claimed M9381" in r.stdout, (r.stdout, r.stderr)
+            with open(os.path.join(sdir, "browsers", "second-m.log"), encoding="utf-8") as f:
+                log = [json.loads(x) for x in f]
+            assert log[-1]["role"] == "G2" and log[-1]["holds"] == [9380] and log[-1]["port"] == 9381 \
+                and log[-1]["verb"] == "claim" and log[-1]["why"], log
+            ok("test_second_m_with_reason_allowed_and_logged (empty reason refused)")
+            # a pending M of the role (an open in flight) is refused with the wait advice
+            with open(reg_path, encoding="utf-8") as f:
+                g = json.load(f)
+            g["entries"]["9383"] = {"port": 9383, "kind": "M", "state": "pending", "role": "G4", "who": None,
+                                    "session": None, "ws": None, "profile": None, "note": None,
+                                    "since": int(time.time() * 1000)}
+            with open(reg_path, "w", encoding="utf-8") as f:
+                json.dump(g, f)
+            refused(tool("open", "--kind", "M", "--role", "G4", "--port", 9384, "--note", "x"), "Wait 60 s")
+            with open(reg_path, encoding="utf-8") as f:
+                g = json.load(f)
+            del g["entries"]["9383"]
+            with open(reg_path, "w", encoding="utf-8") as f:
+                json.dump(g, f)
+            ok("test_second_m_pending_refused_with_wait_advice")
+            for p in (9380, 9381):
+                assert tool("release", p, "--role", "G2").returncode == 0
+            r = tool("claim", 9381, "--role", "G2")
+            assert r.returncode == 0 and "claimed M9381" in r.stdout, (r.stdout, r.stderr)
+            ok("test_released_role_may_take_another_m")
+
             # --- the 0.81.0 keeper stops when its port enters the ranges
             outside = subprocess.Popen([chrome, "--headless=new", "--remote-debugging-port=9379",
                                         "--user-data-dir=" + os.path.join(d, "p9379"), "--no-first-run",
