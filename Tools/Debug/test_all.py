@@ -38,6 +38,9 @@ CHECKS = [
     # output when the fallback could not be exercised, rather than skipping quietly.
     ("shim", [repo_path("hooks", "shim.py"), "--selftest"]),
     ("usage",         [repo_path("hooks", "usage.py"), "--selftest"]),
+    # ⚠ 0.88.0: a watcher on a superseded cached copy continues on the installed one (a real exec,
+    # in a fake config base; no HTTP request).
+    ("watcher move",  [os.path.join(DEBUG_DIR, "test_watcher_move.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),

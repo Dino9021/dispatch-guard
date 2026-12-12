@@ -2069,6 +2069,92 @@ def _watch_close(scroll):
     return "" if scroll else "\033[?7h"
 
 
+def _watch_move_target(sdir, base=None):
+    """The installed copy this watcher should continue on, or None to stay where it is.
+
+    ⭐ 0.88.0 (ADR Memory/tasks/20261212-100424-launcher-follows-installed, D4). A watcher runs for
+    days, and `claude plugin update` never touches a running process - so after an update it kept
+    drawing with OLD code until somebody killed it (CHANGELOG 0.41.1: "restart the watcher
+    terminal"). Measured 2026-12-11/12: the owner had a stale 0.86.2 watcher killed twice.
+    ⛔ PROBED BEFORE IT IS TRUSTED. After an exec there is no way back, so the target must import
+    cleanly in a child first (ADR round 2, N5); a copy that cannot is not moved to.
+    """
+    import shim
+    me = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not shim.superseded(me, base):
+        return None
+    target = shim.installed_target(base)
+    if not target or shim.norm(target) == shim.norm(me):
+        return None
+    hooks = os.path.join(target, "hooks")
+    if not os.path.isfile(os.path.join(hooks, "usage.py")):
+        return None
+    try:
+        probe = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                                "import usage", hooks], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+    except Exception:
+        return None
+    return target if probe.returncode == 0 else None
+
+
+def _watch_move(sdir, scroll, argv, base=None):
+    """Continue this watcher on the installed copy. Returns only when it did not move:
+    False when no move was due, True when one was tried and failed (WATCHER-MOVE-FAILED).
+
+    POSIX: exec through the target's own hooks/run.sh, the way the launcher starts it - same pid,
+    same terminal. ⛔ Windows: exec there starts a NEW process and ends this one, which a VS Code
+    task reads as "finished"; so it waits on a child instead and exits with its code (one waiting
+    python per update, until the panel closes).
+    ⚠ exec skips atexit, so the terminal mode is handed back and stdout flushed HERE - unflushed
+    output is lost across exec (measured by ADR round 2).
+    """
+    target = _watch_move_target(sdir, base)
+    if not target:
+        return False
+    me = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def version(where):
+        try:
+            with open(os.path.join(where, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+                return json.load(f).get("version") or os.path.basename(where)
+        except Exception:
+            return os.path.basename(where.rstrip("/\\"))
+
+    try:
+        with open(os.path.join(sdir, "dispatch_gate.log"), "a", encoding="utf-8") as f:
+            f.write("%s WATCHER-MOVED %s -> %s pid %d\n"
+                    % (time.strftime("%Y-%m-%d %H:%M:%S"), me, target, os.getpid()))
+    except OSError:
+        pass
+    try:
+        sys.stdout.write(_watch_close(scroll) + "\ndispatch-guard: this watcher ran %s; continuing on "
+                         "the installed %s\n" % (version(me), version(target)))
+        sys.stdout.flush()
+    except Exception:
+        pass
+    script = os.path.join(target, "hooks", "usage.py")
+    try:
+        if os.name == "nt":
+            sys.exit(subprocess.call([sys.executable, script] + list(argv)))
+        os.execv("/bin/sh", ["sh", os.path.join(target, "hooks", "run.sh"), script] + list(argv))
+    except SystemExit:
+        raise
+    except Exception as e:
+        try:
+            with open(os.path.join(sdir, "dispatch_gate.log"), "a", encoding="utf-8") as f:
+                f.write("%s WATCHER-MOVE-FAILED %s -> %s: %s\n"
+                        % (time.strftime("%Y-%m-%d %H:%M:%S"), me, target, e))
+        except OSError:
+            pass
+        try:
+            sys.stdout.write(_watch_open(scroll))
+            sys.stdout.flush()
+        except Exception:
+            pass
+        return True
+
+
 def _redraw(lines, erase="\033[K"):
     """The bytes that rewrite the watcher's line in place. ONE row, and no vertical move.
 
@@ -3609,8 +3695,14 @@ def watch(sdir, cfg, argv):
             except Exception:
                 pass
         atexit.register(_restore)
+    # ⭐ 0.88.0: is this copy still the installed one? Checked once a minute, BEFORE the idle
+    # branch below (an idle watcher must move too); after a failed move only once an hour.
+    next_move_check = 0.0
     try:
         while True:
+            if time.monotonic() >= next_move_check:
+                failed = _watch_move(sdir, scroll, argv)  # returns only when it did not move
+                next_move_check = time.monotonic() + (3600 if failed else 60)
             # ⭐ Pause the FETCH when nobody is working - never the redraw. A frozen
             # line would read as a current number, which is the confident wrong answer
             # this plugin refuses everywhere else, so the note below says both that

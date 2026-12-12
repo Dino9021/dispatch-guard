@@ -1182,7 +1182,7 @@ def schedule(when, dry_run, session_id=None, headless=False, sdir=None, label=No
         cmd = ["at", time.strftime("%H:%M %Y-%m-%d", when)]
     if dry_run:
         return cmd, plist
-    shim.write(sdir, os.path.dirname(os.path.dirname(me)))
+    shim.write(sdir, os.path.dirname(os.path.dirname(me)), who="resume-schedule")
     if kind == "launchd":
         import plistlib
         path = cmd[-1]
@@ -1361,7 +1361,7 @@ def do_arm(argv, sdir, cfg):
     headless, good, detail = False, None, ""
     if not dry:
         import shim
-        shim.write(sdir, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        shim.write(sdir, os.path.dirname(os.path.dirname(os.path.abspath(__file__))), who="resume-arm")
         for headless in ((True, False) if scheduler_kind() == "schtasks" else (False,)):
             good, detail = launch_probe(sdir, sid, headless=headless)
             if good is not False:

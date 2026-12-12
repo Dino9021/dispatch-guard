@@ -33,6 +33,30 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.88.0
+
+- **啟動入口只跟著「已安裝的那一版」走，監看程式會自己換到新版**（擁有者 2026-12-12 選 A；ADR
+  `Memory/tasks/20261212-100424-launcher-follows-installed/`，兩輪審查通過）。以前每個 session 開始時都把版本無關的啟動入口
+  （`~/.claude/dispatch-guard/run.sh` / `run.cmd`）指回自己那一版，所以更新前就開著的 session 一重開，就把它拉回舊版。實測
+  2026-12-11/12：0.87.1 和 0.86.2 一天內互搶 7 次，VS Code 的用量監看工作 09:48 因此開了一個 0.86.2 的監看程式，擁有者兩次請人把舊的停掉。
+  （這也是 `Memory/PENDING.md` 2026-10-05 那一項，擁有者當時說「再發生就決定怎麼修」。）
+  - **寫入啟動入口的五個地方都經過 `shim.write()`**（開場、狀態列、VS Code 工作、鬧鐘排程、鬧鐘上膛），所以在這裡把關：
+    外掛快取裡、但 Claude Code 的 `installed_plugins.json` 沒列為已安裝的那份（被取代的舊版）不再把入口指向自己，而是指向已安裝的那一版。
+    每次真的改動都寫一行 `SHIM-REPOINTED <舊> -> <新> by <誰>`（被取代的舊版代為改時多一段 `(superseded <舊版路徑>)`）；沒有改動就不寫。
+    讀不到 `installed_plugins.json`、或是開發用的副本（不在快取裡），照以前的做法（指向自己）。`$CLAUDE_CONFIG_DIR` 有設定時從那裡讀。
+  - **用量監看程式每分鐘檢查一次自己是不是已安裝的那一版**（閒置時也檢查）。不是的話，先確認新版能正常載入，再在**同一個終端機分頁**裡
+    換成新版繼續跑，畫面印一行「this watcher ran <舊>; continuing on the installed <新>」，紀錄寫 `WATCHER-MOVED`。macOS/Linux 是同一個程序直接換程式；
+    Windows 是等待一個子程序（每次更新多一個等待中的 python，關掉分頁就沒了）。換不過去寫 `WATCHER-MOVE-FAILED`，留在原地繼續跑，一小時後再試。
+  - ⚠ **只對裝了這一版的 session 有效**：0.87.1 以前的 session 還是舊程式，會繼續把入口拉回自己，**裝好 0.88.0 後，請把更新前開的每個 session 各重開一次**；
+    之後再更新就不會互搶。已經在跑的舊版監看程式也要重開一次分頁，之後的監看程式會自己換版。
+  - 不是這次「用量被擋（429）」的原因：所有監看程式共用同一把查詢鎖，重複的監看程式不會讓查詢變多。
+  - 測試：`shim.py --selftest` 加上被取代副本的案例（假的設定目錄；指向已安裝版、有紀錄、無改動不寫、開發副本照舊、讀不到就照舊、`CLAUDE_CONFIG_DIR`），
+    新的 `Tools/Debug/test_watcher_move.py`（真的 exec，同一個 pid 換到已安裝版；不發任何查詢）。突變殺過：判斷永遠回「沒被取代」、
+    `write()` 不轉向、監看迴圈拿掉檢查 —— 三個都被抓到。
+  - **Windows 審查修正（WIN）**：比對路徑時會先轉成小寫（Windows 的路徑不分大小寫），原本連寫進啟動入口的路徑也變成小寫
+    （`c:/users/...`），已安裝的那一版下次又寫回 `C:/Users/...`，兩邊各記一行 `SHIM-REPOINTED`，`install.py --status` 也會誤報
+    「入口指向別的版本」。現在寫入時保留 Claude Code 自己記的寫法，只是大小寫不同的同一個資料夾當成沒有改動。兩個突變都被抓到。
+
 ## 0.87.1
 
 - **三個模型價格提示都加上 emoji 外框**（擁有者 2026-12-11，看過畫面後說「ok, 就用這樣」）。VS Code 把 hook 的文字畫成灰色斜體，
@@ -4027,6 +4051,34 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.88.0
+
+- **The launcher follows the INSTALLED copy, and the usage watcher moves itself onto it** (owner, 2026-12-12, option A; ADR
+  `Memory/tasks/20261212-100424-launcher-follows-installed/`, two review rounds). Until now every session pointed the version-free
+  launcher (`~/.claude/dispatch-guard/run.sh` / `run.cmd`) at the copy IT ran, so a session started before an update pulled it back to
+  the old copy whenever it started or resumed. Measured 2026-12-11/12: 0.87.1 <-> 0.86.2 seven times in a day, and the VS Code watcher
+  task opened a 0.86.2 watcher at 09:48 because of it (also `Memory/PENDING.md` 2026-10-05).
+  - **All five launcher writers go through `shim.write()`** (session start, statusline, VS Code task, resume schedule, resume arm), so
+    the rule lives there: a copy in the plugin cache that `installed_plugins.json` does not name (superseded) aims the launcher at the
+    installed copy instead of at itself. Every real change logs `SHIM-REPOINTED <from> -> <to> by <who>` (plus `(superseded <dir>)` for
+    a redirect); a no-op logs nothing. An unreadable listing, or a development copy outside the cache, keeps the old behaviour. The
+    listing is read from `$CLAUDE_CONFIG_DIR` when that is set.
+  - **`usage.py --watch` checks once a minute (idle included) whether it is still the installed copy.** If not, it probes that the
+    installed copy imports, then continues on it IN THE SAME TERMINAL, printing `this watcher ran <old>; continuing on the installed
+    <new>` and logging `WATCHER-MOVED`. POSIX: the same process execs the new code; Windows: it waits on a child (one waiting python
+    per update, until the panel closes). A failed move logs `WATCHER-MOVE-FAILED`, keeps running, and retries an hour later.
+  - ⚠ **It binds only sessions running this release.** A session on 0.87.1 or older keeps the old code and keeps pulling the launcher
+    back: after installing 0.88.0, restart each session started before it ONCE. A watcher already running old code needs its terminal
+    restarted once; later watchers move themselves.
+  - Not the cause of the 429 "blocked" state: all watchers share one fetch lock, so duplicates do not add requests.
+  - Tests: `shim.py --selftest` gains the superseded cases (fake config base), and the new `Tools/Debug/test_watcher_move.py` runs a
+    real hand-over (same pid onto the installed copy, no HTTP request). Mutations killed: superseded() always False, write() not
+    redirecting, the watcher loop without its check.
+  - **Windows review fix (WIN):** paths are compared lowercased (Windows paths ignore case), but the launcher was also WRITTEN
+    lowercased (`c:/users/...`); the installed copy then wrote `C:/Users/...` back, each logging `SHIM-REPOINTED`, and
+    `install.py --status` would warn that the launcher points elsewhere. The launcher now records Claude Code's own spelling, and
+    the same folder spelt in another case counts as no change. Both mutations caught.
 
 ## 0.87.1
 

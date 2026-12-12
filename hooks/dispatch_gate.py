@@ -4919,9 +4919,9 @@ def on_session_start(payload, root, sdir, cfg):
     # plugin - the statusline, the VS Code watcher task, every command in the text below -
     # points at this one path, and this is what keeps it aimed at the copy that is running.
     # ⚠ Cheap: it reads one line out of one file and returns when the path already matches.
-    moved = shim.write(sdir, os.path.dirname(HERE))
-    if moved and moved[0]:
-        log(root, "SHIM-REPOINTED %s -> %s" % moved)
+    # ⭐ 0.88.0: shim.write() logs the move itself (with `who`), and a superseded copy aims the
+    # launcher at the installed one - see the ADR named in shim.py.
+    shim.write(sdir, os.path.dirname(HERE), who="gate")
     # ⛔ FORKED, NEVER AWAITED. See keep_prices_fresh(): this session keeps the table it has.
     if keep_prices_fresh(sdir, cfg):
         log(root, "MODEL-PRICE-REFRESH-FORKED")
@@ -6569,7 +6569,7 @@ def selftest():
         # isolation available is to switch it off. Measured: without this line, running this
         # selftest from a development checkout repointed the LIVE statusline at the checkout.
         # The same defect the comment above describes, one function further along.
-        _saved_shim, _install.write_shim = _install.write_shim, lambda: None
+        _saved_shim, _install.write_shim = _install.write_shim, lambda *_a, **_k: None
         _real_state = os.path.join(os.path.expanduser("~"), ".claude", "dispatch-guard")
         _shim_before = shim.recorded(_real_state)
         try:

@@ -70,7 +70,7 @@ SHIM_CMD = os.path.join(STATE_DIR, "run.cmd").replace("\\", "/")
 COMMAND = 'bash "%s" usage.py --statusline' % SHIM_SH
 
 
-def write_shim():
+def write_shim(who="install"):
     """Put the version-free launcher in the state directory. Returns (from, to) or None.
 
     ⚠ Called before anything NAMES it. A statusline pointed at a shim that does not exist yet
@@ -79,7 +79,7 @@ def write_shim():
     try:
         sys.path.insert(0, os.path.join(HERE, "hooks"))
         import shim
-        return shim.write(STATE_DIR, HERE)
+        return shim.write(STATE_DIR, HERE, who=who)
     except Exception:
         return None
 
@@ -152,7 +152,7 @@ def repoint_statusline():
     update moves nothing and this returns None every session. What it still catches is a
     statusline wired by an OLDER version, which holds a versioned path: rewritten once.
     """
-    write_shim()                          # ⛔ before the command that names it, never after
+    write_shim("statusline")                          # ⛔ before the command that names it, never after
     if not readable(SETTINGS):
         return None                       # ⛔ see readable(): unreadable belongs to somebody
     settings = load(SETTINGS, {})
@@ -177,7 +177,7 @@ def adopt_statusline_if_empty():
     silently replacing somebody's statusline would delete work they chose to do, which is
     why taking it over stays a named, deliberate act behind --take-statusline.
     """
-    write_shim()                          # ⛔ before the command that names it, never after
+    write_shim("statusline-adopt")                          # ⛔ before the command that names it, never after
     if not readable(SETTINGS):
         return None                       # ⛔ never write over a settings file we cannot read
     settings = load(SETTINGS, {})
@@ -1326,7 +1326,7 @@ def vscode_user_task(remove=False, check_only=False):
     """
     done = []
     if not (remove or check_only):
-        write_shim()                      # ⛔ before the task that names it, never after
+        write_shim("task")                      # ⛔ before the task that names it, never after
     for d in vscode_user_dirs():
         path = os.path.join(d, "tasks.json")
         if not readable(path):
@@ -1857,8 +1857,10 @@ def _shim_version_line(installed_path=None):
     print("                      update` leaves the old directory in place, so nothing")
     print("                      else here can notice.")
     print("                      Fix: open a NEW Claude session (not a VS Code restart);")
-    print("                      the gate repoints it at session start. Then restart the")
-    print("                      watcher terminal so it reloads.")
+    print("                      the gate repoints it at session start. A watcher on 0.88.0")
+    print("                      or later then moves itself within a minute; an older one")
+    print("                      needs its terminal restarted once. Sessions started before")
+    print("                      0.88.0 pull it back until each is restarted once.")
     if newest:
         print("                      newest installed copy: %s" % newest)
 
