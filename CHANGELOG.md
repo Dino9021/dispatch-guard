@@ -33,6 +33,28 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.89.0
+
+- **用量伺服器擋住時，改用 Claude Code 自己的 `/usage` 讀用量，每 5 分鐘最多一次**（擁有者 2026-12-12：「A, 5分鐘跑一次」、
+  「先找VS Code 擴充套件自己附的那份 claude，不能用才找 cli」；ADR `Memory/tasks/20261212-103811-usage-cli-fallback/`，兩輪審查通過）。
+  2026-12-12 05:33 到 10:30 用量伺服器一直回 429，狀態列整個早上是 `--`；同一段時間 `claude -p /usage` 照樣讀得到，而且不花 token。
+  - **什麼時候跑**：用量伺服器上一次查詢失敗、存著的數字也過期時，每次檢查都會問一次（包括被退避擋下、沒有真的去查的那幾次），
+    所以真的做到每 5 分鐘一次，而不是每 30 分鐘。在背景開一個子程序跑，不等它。伺服器一恢復就停用。設了 `$ANTHROPIC_TOKEN` 時不用
+    （那時伺服器讀的是那個 token 的帳號，`/usage` 讀的是 Claude Code 登入的帳號）。連續三次一樣的失敗後，改成一小時一次。
+  - **用哪個程式**：先用 VS Code 擴充套件附的那份（版本最新的那份），再用 PATH 上的 `claude`，再用安裝程式的預設位置 `~/.local/bin/claude`。
+    跑失敗的程式下次先跳過。執行時關掉所有外掛的 hook、不存對話紀錄、清掉上層 session 的身分變數（登入相關的保留），90 秒逾時連同子程序一起結束。
+  - **保護**：讀的是 Claude Code 的結構化輸出，不解析文字。⛔ **紀錄的時間用 Claude Code 實際向伺服器抓這個答案的時間**
+    （它自己的快取 `.claude.json` 裡的 `cachedUsageUtilization.fetchedAtMs`；只讀這個時間和重設時間兩個欄位），不是子程序執行的時間——
+    實測 `/usage` 在約 90 秒內會原封不動回上一個答案。查證不了的、比已存的還舊的、超過 15 分鐘的、同一時段內比已存數字低的、重設時間不合理的，一律不寫。
+    `fetch.log` 每次寫一行（`CLI /usage via bundled ok 5h N% 7d N%`；被擋下寫 `refused: <原因>`，程式失敗寫 `failed: <原因>`，重複的只寫一次），
+    不抄程式自己的錯誤訊息。
+  - **一個 Claude Code 程式都找不到時**，VS Code 的用量監看程式啟動時會問一次要不要安裝 Claude Code CLI（點一下那個面板、輸入 y 再按 Enter，
+    120 秒沒回答就下次再問）。`y` 執行官方安裝指令；其他回答記下來，這台機器不再問。不是終端機就只印一行安裝指令。
+  - 測試：新的 `Tools/Debug/test_cli_usage.py`（假程式、不真的執行 `claude`、不發查詢）；突變殺過九種（拿掉 5 分鐘間隔、接受錯誤結果、拿掉「必須比較新」、
+    拿掉「同時段不能變低」、查證不了也寫、被退避擋下時不觸發、不清身分變數、`$ANTHROPIC_TOKEN` 不擋、把被擋下當成程式失敗）。macOS 上真的跑過：
+    讀到 5h 35%、7d 47%，第二次碰到快取正確地沒有寫。
+  - 測試時用 `DISPATCH_GUARD_CLI_FALLBACK=0` 關掉這個功能（自我測試和 `test_all` 都會設），避免測試真的去執行 `claude`。
+
 ## 0.88.0
 
 - **啟動入口只跟著「已安裝的那一版」走，監看程式會自己換到新版**（擁有者 2026-12-12 選 A；ADR
@@ -4051,6 +4073,35 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.89.0
+
+- **While the usage endpoint refuses us, read usage from Claude Code's own `/usage`, at most once every 5 minutes** (owner
+  2026-12-12: 「A, 5分鐘跑一次」, 「先找VS Code 擴充套件自己附的那份 claude，不能用才找 cli」; ADR
+  `Memory/tasks/20261212-103811-usage-cli-fallback/`, two review rounds). On 2026-12-12 the endpoint answered 429 from 05:33
+  to 10:30 and the line read `--` all morning, while `claude -p /usage` kept answering, at no token cost.
+  - **When:** the API's last attempt failed and the stored figure is stale. It is asked on every check, including the ones
+    the backoff refuses, so the cadence really is 5 minutes, not 30. A detached child, never waited for. Off again the moment
+    the API answers. Not used while `$ANTHROPIC_TOKEN` is set (the API then reads that token's account, `/usage` the Claude
+    Code login). After three identical failures in a row, once an hour.
+  - **Which program:** the VS Code extension's bundled one (newest version) first, then `claude` on PATH, then the
+    installer's location `~/.local/bin/claude`. A program that failed is skipped next time. It runs with every plugin hook
+    disabled, no session saved, the parent session's identity variables removed (login ones kept), and a 90-s timeout that
+    ends its whole process group.
+  - **Guards:** Claude Code's structured output is read, not its text. ⛔ **The record's time is when Claude Code FETCHED
+    that answer** (its own cache, `.claude.json` -> `cachedUsageUtilization.fetchedAtMs`; only that and the reset times are
+    read), never when the child ran - measured: `/usage` repeats its last answer unchanged for up to ~90 s. Nothing is stored
+    when that cannot be verified, when it is not newer than the stored record, older than 15 minutes, lower than the stored
+    figure in the same window, or its reset is implausible. `fetch.log` gets one line per outcome (`CLI /usage via bundled ok
+    5h N% 7d N%`, `refused: <guard>`, `failed: <reason>`; a repeat is logged once), never the program's own message.
+  - **With no Claude Code program at all,** the VS Code usage watcher asks once at start whether to install the Claude Code
+    CLI (click the panel, type y, Enter; no answer in 120 s = asked again next time). `y` runs the official installer; any
+    other answer is remembered and never asked again on that machine. Without a terminal it prints one line with the command.
+  - Tests: new `Tools/Debug/test_cli_usage.py` (a fake program; no real `claude`, no HTTP). Nine mutations killed (no
+    5-minute spacing, an error result accepted, no "must be newer", no "never lower in a window", unverified stored, no
+    trigger on a backoff-refused call, identity variables kept, `$ANTHROPIC_TOKEN` ignored, a guard refusal treated as a
+    program failure). A real run on macOS read 5h 35%, 7d 47%; the second run hit the cache and correctly wrote nothing.
+  - `DISPATCH_GUARD_CLI_FALLBACK=0` turns it off; the self-tests and `test_all` set it so no test runs a real `claude`.
 
 ## 0.88.0
 

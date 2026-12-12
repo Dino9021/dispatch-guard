@@ -448,6 +448,12 @@ python install.py --check    # 只看它會做什麼，不會動任何東西
 ⛔ **`--verdict` 永遠不撈數字。** 它是每次派工都會跑的 hook，在那裡做同步 HTTP 會讓派工卡住。
 會去撈的是 `--statusline`、`--watch`，以及 gate 在數字過期時 fork 出去的 `--fetch-now`。
 
+⭐ **伺服器擋住時的第二個來源（0.89.0）。** 上面那支端點一直失敗（例如連續 429）、存著的數字又過期時，
+背景會跑 Claude Code 自己的 `claude -p /usage`，每 5 分鐘最多一次：先用 VS Code 擴充套件附的那份程式，
+再用 CLI。記錄的時間是 Claude Code 實際抓到那個答案的時間；查證不了就不寫。紀錄在 `fetch.log`
+（`CLI /usage via ...`）。一個 Claude Code 程式都沒有時，VS Code 的用量監看程式會問一次要不要安裝 CLI。
+`DISPATCH_GUARD_CLI_FALLBACK=0` 可以關掉。
+
 ⭐ **所以「沒有狀態列、也沒有 `--watch`」不代表煞車瞎掉。** gate 自己 fork 刷新 ——
 見上面〈狀態列現在是選配〉。那兩樣是給**人**看的，不是維持數字新鮮的東西。
 
@@ -2328,6 +2334,13 @@ which leaves the brake blind during exactly the heavy run it exists to govern.
 synchronous HTTP call there would stall the dispatch whenever the interval boundary is crossed.
 What does fetch: `--statusline`, `--watch`, and the `--fetch-now` the gate forks when the numbers
 go stale.
+
+⭐ **A second source while the endpoint refuses us (0.89.0).** When that endpoint keeps failing (a 429
+streak, say) and the stored figure is stale, Claude Code's own `claude -p /usage` runs in the background,
+at most once every 5 minutes: the VS Code extension's bundled program first, then the CLI. The record's
+time is when Claude Code fetched that answer; nothing is stored when that cannot be verified. Logged in
+`fetch.log` (`CLI /usage via ...`). With no Claude Code program at all, the VS Code usage watcher asks once
+whether to install the CLI. `DISPATCH_GUARD_CLI_FALLBACK=0` turns it off.
 
 ⭐ **No statusline and no `--watch` running? The brake still works.** The dispatch gate forks
 its own refresh when the numbers go stale — see "The statusline is optional now" above. Those two

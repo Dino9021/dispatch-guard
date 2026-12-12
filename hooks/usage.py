@@ -54,6 +54,17 @@ carry no plan-window percentage at all. The client's own wrapper for the neighbo
 call is named `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET`. So every
 failure here must end as "no number", never as a wrong number and never as a crash.
 
+⭐ 0.89.0 - A SECOND SOURCE, ONLY WHILE THE ENDPOINT REFUSES US. When fetch() keeps failing (a 429
+streak ran 05:33-10:30 on 2026-12-12 and the line showed `--` all morning), Claude Code's own
+`claude -p /usage` still answered, at no token cost. So while the API fails and the stored figure is
+stale, a detached child runs it at most once every 5 minutes (owner: 「A, 5分鐘跑一次」) - the VS Code
+extension's bundled program first, the CLI second - and stores its figures through the same
+_api_window() / _write_record() as an API reading, marked `"source": "cli"`. ⛔ Its `ts` is the time
+Claude Code FETCHED that answer (its own cache, `.claude.json` -> `cachedUsageUtilization.fetchedAtMs`),
+never the time the child ran, and an answer whose age cannot be proven is not stored: `/usage` serves a
+cached answer for up to ~90 s, and a stale figure stamped "now" is exactly the replay that made this file
+drop the statusline payload. hooks/cli_usage.py; ADR Memory/tasks/20261212-103811-usage-cli-fallback/.
+
 Standard library only, by design. No pip install, no npm install, nothing to vendor.
 """
 
@@ -982,6 +993,9 @@ def fetch(cfg=None, sdir=None):
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
             # ⛔ Not retried, and not worked around. See FETCH_FLOOR_SECONDS.
+            # ⚠ 0.89.0: this still governs the plugin's OWN calls. While it waits, _cli_fallback()
+            # may run Claude Code's /usage every 5 minutes - the owner's newer decision 2026-12-12
+            # 「A, 5分鐘跑一次」, asked as "only when the server blocks us" (ADR 20261212-103811 M7).
             # The server's Retry-After (seconds) rides in the text; _note_rate_limit() keeps it.
             ra = (exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
             return "HTTP 429 rate limited%s - backing off, NOT retrying" % (
@@ -1205,6 +1219,8 @@ def rate_limited(sdir):
 def _backoff(rl, due):
     # ⭐ The server's own Retry-After wins over the doubling, owner 2026-11-18: 「對方說等 11 分鐘，
     # 就等 11 分鐘」. Still capped; the caller's max(due, ...) keeps fetch_seconds as the floor.
+    # ⚠ 0.89.0: for THIS plugin's API calls. During the wait the CLI fallback (owner 2026-12-12
+    # 「A, 5分鐘跑一次」) reads Claude Code's own /usage every 5 minutes - _cli_fallback().
     ra = rl.get("retry_after")
     if isinstance(ra, (int, float)) and ra > 0:
         return min(BACKOFF_MAX_SECONDS, ra)
@@ -1288,16 +1304,41 @@ def ensure_fresh(sdir, cfg, force=False, override=False):
     if override:
         _stamp_claim(sdir)                       # the owner's one call; others wait after it
     elif not _claim_attempt(sdir, due):
+        _cli_fallback(sdir, cfg, prev)           # 0.89.0: asked on EVERY stale call, see below
         return prev, None                        # someone else just tried; do not pile on
     got = fetch(cfg, sdir)
     if isinstance(got, str):
         _log_fetch(sdir, got)
         if got.startswith("HTTP 429"):
             _note_rate_limit(sdir, True, got)
+        _cli_fallback(sdir, cfg, prev, ok=False)
         return prev, got                         # the OLD record survives a failure
     _note_rate_limit(sdir, False)
+    _cli_fallback(sdir, cfg, prev, ok=True)
     _write_record(sdir, cfg, got, prev)
     return got, None
+
+
+def _cli_fallback(sdir, cfg, prev, ok=None):
+    """0.89.0: while the API fails, Claude Code's own `/usage` every 5 minutes - hooks/cli_usage.py.
+
+    ⭐ ASKED ON EVERY STALE CALL, the claim-refused ones included: during a 429 streak the claim backoff
+    keeps fetch() away for up to 30 minutes, so asking only after a failed fetch would run it every 30
+    minutes, not every 5 (ADR 20261212-103811-usage-cli-fallback, round-1 B1). cli_usage.due() decides,
+    under its own lock, across every process. `ok` reports this call's fetch() (None: no fetch made).
+    ⛔ Never raises, never waits: the child is detached. DISPATCH_GUARD_CLI_FALLBACK=0 turns it off -
+    the self-tests set it, so a test with a failing fetch never starts a real `claude`.
+    """
+    if os.environ.get("DISPATCH_GUARD_CLI_FALLBACK") == "0":
+        return
+    try:
+        import cli_usage
+        if ok is not None:
+            cli_usage.note_api(sdir, ok)
+        if ok is not True:
+            cli_usage.maybe_start(sdir, cfg, prev, os.path.abspath(__file__))
+    except Exception:
+        pass
 
 
 def _log_fetch(sdir, reason):
@@ -3679,7 +3720,17 @@ def watch(sdir, cfg, argv):
     drawn_idle = False             # has this quiet spell's SLEEP line been drawn already?
     # ⛔ ONCE, BEFORE ANYTHING IS DRAWN. See _watch_open(): the line the previous run left
     # behind is above the row this one can reach, so nothing later can remove it.
+    # ⭐ 0.89.0, owner 2026-12-12: no Claude Code program at all -> ask once whether to install the CLI,
+    # BEFORE the screen clear; its one-line result is printed again after it (cli_usage.install_prompt).
+    install_note = None
+    try:
+        import cli_usage
+        install_note = cli_usage.install_prompt(sdir)
+    except Exception:
+        pass
     opening = _watch_open(scroll)
+    if install_note:
+        opening = (opening or "") + install_note + chr(10)
     if opening:
         sys.stdout.write(opening)
         sys.stdout.flush()
@@ -3793,6 +3844,8 @@ def selftest():
     Touches no real state: it builds its own temp directory and makes no HTTP request.
     """
     import tempfile
+    # ⛔ Its failing fake fetches would otherwise start a REAL `claude` (0.89.0 _cli_fallback).
+    os.environ["DISPATCH_GUARD_CLI_FALLBACK"] = "0"
 
     # Scale. (0, 1] is ambiguous - 1% and 100% cannot be told apart - so it is refused.
     assert _api_window({"utilization": 22.0})["used_percentage"] == 22.0
@@ -5893,6 +5946,11 @@ def main():
     cfg = config(sdir)
     if "--fetch-now" in argv:
         return fetch_now(sdir, cfg, force="--force" in argv)
+    if "--cli-usage" in argv:
+        # ⭐ 0.89.0: the detached child _cli_fallback() starts - one run of Claude Code's /usage.
+        import cli_usage
+        cli_usage.run(sdir, cfg, sys.modules[__name__])
+        return 0
     if "--statusline" in argv:
         return collect(sdir, cfg)
     if "--watch" in argv:

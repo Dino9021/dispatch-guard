@@ -41,6 +41,8 @@ CHECKS = [
     # ⚠ 0.88.0: a watcher on a superseded cached copy continues on the installed one (a real exec,
     # in a fake config base; no HTTP request).
     ("watcher move",  [os.path.join(DEBUG_DIR, "test_watcher_move.py")]),
+    # ⚠ 0.89.0: the CLI /usage fallback - a FAKE program, a monkeypatched fetch; no real claude, no HTTP.
+    ("cli usage",     [os.path.join(DEBUG_DIR, "test_cli_usage.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),
@@ -210,7 +212,8 @@ def main():
                                # ⚠ The child prints ⭐ and ⛔; a legacy console codepage would
                                # raise UnicodeDecodeError here rather than in the child.
                                encoding="utf-8", errors="replace",
-                               env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                               env=dict(os.environ, PYTHONIOENCODING="utf-8",
+                                        DISPATCH_GUARD_CLI_FALLBACK="0"))
             ok = r.returncode == 0
         except subprocess.TimeoutExpired as exc:
             r = subprocess.CompletedProcess(
