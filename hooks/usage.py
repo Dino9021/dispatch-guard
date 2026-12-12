@@ -2219,7 +2219,8 @@ def _redraw(lines, erase="\033[K"):
     return "\r" + lines[0] + erase
 
 
-def _watch_line(stamp, data, v, note, cfg, idle=False, burn=None, hook_silent=None, blocked=False):
+def _watch_line(stamp, data, v, note, cfg, idle=False, burn=None, hook_silent=None, blocked=False,
+                stale=None):
     """The row(s) `--watch` prints, fitted to the terminal ONCE. A list; pure, no I/O.
 
     ⛔ THE BUG THIS FUNCTION EXISTS FOR. `_line()` fits ITSELF to the terminal width - and
@@ -2295,8 +2296,10 @@ def _watch_line(stamp, data, v, note, cfg, idle=False, burn=None, hook_silent=No
     # worth reading that block is unreadable, so two columns keep it clear. The check asserts
     # the BYTES, because a trailing-whitespace cleanup would break the display silently.
     tail = "  "
+    # ⭐ 0.90.1: `stale` from the caller - the DATA's age - not "is there a note". A 429 note beside a fresh figure (the
+    # 0.89.0 /usage fallback writes one while the API refuses) must not turn the numbers into `--` (owner 2026-12-12).
     windows, extras = _line_parts(data, note, lcfg, None,
-                                  stale=False if idle else None, burn=burn)
+                                  stale=False if idle else stale, burn=burn)
     # ⭐ THE WATCHER BREAKS AFTER THE LAST USAGE WINDOW, and Burn opens the second row.
     # The owner's instruction, and it fixes the defect measured in 0.40.7: on a panel under
     # 141 columns the gauge was silently dropped, so "no Burn" meant either "no data" or
@@ -3789,8 +3792,15 @@ def watch(sdir, cfg, argv):
                 blocked = rate_limit_note(sdir, _interval(cfg))
                 if blocked:
                     note = "%s; %s" % (note, blocked) if note else blocked
+                    if data.get("source") == "cli":
+                        note += "; figures via /usage"
             else:
                 blocked = None
+            # ⛔ 0.90.1: OLD DATA hides the numbers and earns 🚫 - not the 429 itself. Measured 2026-12-12 13:36: the API
+            # answered 429 at 13:32, the /usage fallback stored 5h 62% at 13:33, and the watcher still drew `--` and 🚫
+            # because any note made the row "stale". The verdict and the statusline already judged by age.
+            stale_row = age is None or age > cfg["stale_min"]
+            blocked = blocked if stale_row else None
             # ⭐ ONE FUNCTION OWNS THE WHOLE LINE, INCLUDING ITS WIDTH. This used to assemble
             # the stamp, the body and the verdict word here - and _line() fitted only the
             # BODY, so the sixteen columns added around it overflowed the terminal and the
@@ -3817,7 +3827,8 @@ def watch(sdir, cfg, argv):
             # moment apart from should_fetch()'s own read above - see hook_silent_min().
             lines = _watch_line(time.strftime("%H:%M:%S"), data, v, note, cfg, idle=idle,
                                 hook_silent=hook_silent_min(sdir),
-                                burn=burn_triple(sdir, cfg, data), blocked=bool(blocked))
+                                burn=burn_triple(sdir, cfg, data), blocked=bool(blocked),
+                                stale=stale_row)
             # ⛔ NO CLIMBING. See _redraw(): the watcher cleared the screen at startup and
             # redraws all of it from an absolute home, because a relative move is only right
             # while nothing else has touched the cursor - and in a VS Code panel it does.
@@ -4242,6 +4253,16 @@ def selftest():
         assert "API 429 since" in verdict(tmp, cfg)["text"], verdict(tmp, cfg)["text"]
         _bl = _watch_line("07:26:12", good, verdict(tmp, cfg), None, {"width": 300}, blocked=True)[0]
         assert RATE_LIMIT_ICON in _bl, _bl
+        # ⭐ 0.90.1: a FRESH figure (the /usage fallback's) beside a 429 note keeps its numbers; only old data hides them.
+        _fresh = {"ts": int(time.time() * 1000), "source": "cli",
+                  "five_hour": {"used_percentage": 62, "resets_at": int(time.time()) + 3600}}
+        _n429 = "API 429 since 13:32, next try 14:02; figures via /usage"
+        _wf = _watch_line("13:36:17", _fresh, verdict(tmp, cfg, data=_fresh), _n429,
+                          {"width": 300, "colour": False}, blocked=False, stale=False)[0]
+        _ws = _watch_line("13:36:17", _fresh, verdict(tmp, cfg, data=_fresh), _n429,
+                          {"width": 300, "colour": False}, blocked=True, stale=True)[0]
+        assert "62%" in _wf and RATE_LIMIT_ICON not in _wf, _wf
+        assert "62%" not in _ws and RATE_LIMIT_ICON in _ws, _ws
         _note_rate_limit(tmp, False)
         assert rate_limited(tmp) is None and rate_limit_note(tmp, 120) is None
         # ⭐ Retry-After wins over the doubling, capped (owner 2026-11-18).

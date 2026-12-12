@@ -33,6 +33,14 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.90.1
+
+- **用量伺服器擋住時，監看畫面不再把備援讀到的新數字顯示成 `--`**（擁有者 2026-12-12 截圖：13:36 監看畫面全是 `--` 和 🚫，
+  但 0.89.0 的 `/usage` 備援 13:33 已經存了 5 小時 62%）。原因：監看程式只要有附註（例如「API 429 since …」）就把整行當成過期。
+  現在照數字本身的時間判斷：數字夠新就照常顯示，燈號照判定（例如 🟢），附註保留「API 429 since …, next try …」並加上
+  「figures via /usage」；只有數字真的過期時才顯示 `--` 和 🚫。判定和狀態列原本就是照時間判斷，不受影響。
+  實測前後對照：`Memory/tasks/20261212-103811-usage-cli-fallback/evidence/06-watcher-429-display/`。`usage.py --selftest` 加了這個案例。
+
 ## 0.90.0
 
 - **一個角色只用一個需要人登入（M）的瀏覽器，其他網站在裡面開分頁**（擁有者 2026-12-12：「剛剛代理還是開了多個瀏覽器，而不是開一個瀏覽器用多個 tab」，
@@ -4092,6 +4100,16 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.90.1
+
+- **While the usage endpoint refuses us, the watcher no longer draws the fallback's fresh figure as `--`** (owner
+  2026-12-12, screenshot: at 13:36 the watcher showed `--` and 🚫 everywhere although the 0.89.0 `/usage` fallback had stored
+  5h 62% at 13:33). Cause: the watcher treated any note - such as "API 429 since ..." - as stale data. It now judges by the
+  data's age: a fresh figure is drawn with the verdict's icon (e.g. 🟢), the note keeps "API 429 since ..., next try ..." and
+  adds "figures via /usage"; only old data is hidden as `--` with 🚫. The verdict and the statusline already judged by age.
+  Before/after, measured: `Memory/tasks/20261212-103811-usage-cli-fallback/evidence/06-watcher-429-display/`; a
+  `usage.py --selftest` case added.
 
 ## 0.90.0
 
