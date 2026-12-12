@@ -43,6 +43,8 @@ CHECKS = [
     ("watcher move",  [os.path.join(DEBUG_DIR, "test_watcher_move.py")]),
     # ⚠ 0.89.0: the CLI /usage fallback - a FAKE program, a monkeypatched fetch; no real claude, no HTTP.
     ("cli usage",     [os.path.join(DEBUG_DIR, "test_cli_usage.py")]),
+    # ⚠ 0.91.0: CodexSwitch in the plugin - a fake registry and a fake codex; no login, no real account.
+    ("codexswitch",   [os.path.join(DEBUG_DIR, "test_codexswitch.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),
@@ -213,7 +215,10 @@ def main():
                                # raise UnicodeDecodeError here rather than in the child.
                                encoding="utf-8", errors="replace",
                                env=dict(os.environ, PYTHONIOENCODING="utf-8",
-                                        DISPATCH_GUARD_CLI_FALLBACK="0"))
+                                        DISPATCH_GUARD_CLI_FALLBACK="0",
+                                        # 0.91.0: no real CodexSwitch registry reaches the gate
+                                        CODEXSWITCH_ROOT=os.path.join(DEBUG_DIR, "scratch",
+                                                                      "no-codexswitch-root")))
             ok = r.returncode == 0
         except subprocess.TimeoutExpired as exc:
             r = subprocess.CompletedProcess(

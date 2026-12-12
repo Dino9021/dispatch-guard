@@ -33,6 +33,22 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.91.0
+
+- **CodexSwitch 納入外掛：多個 Codex 帳號，每次呼叫用還有額度的那個**（擁有者 2026-12-12：「請把 CodexSwitch skill 及程式納入本 plugin」，
+  因為 CE-1 被告知要用 Codex 時直接用了預設登入；ADR `Memory/tasks/20261212-150800-codexswitch-into-plugin/`，兩輪審查通過）。
+  - 程式 `hooks/codexswitch.py`（原獨立 repo a656dba 的內容），經由啟動入口執行：`bash ~/.claude/dispatch-guard/run.sh codexswitch.py quota --json`；
+    Windows `run.cmd`。找 `codex` 時除了 PATH 也找 VS Code 擴充套件附的那份。帳號資料不搬：還是 `~/.codex-acct`（`CODEXSWITCH_ROOT` 可改），不用重新登記。
+  - skill `codexswitch`（`skills/codexswitch/SKILL.md`，中文對照 `SKILL.zh-TW.md`）：查額度、選帳號、用 `CODEX_HOME=<資料夾>` 照字面呼叫、額度用完時怎麼換。
+    不含任何人的路徑或帳號名稱。README 加了登記與刪除帳號的說明。
+  - **新的檢查 `guard_codex_account`（擁有者選「第一次擋下來」）：** 這台電腦有登記帳號時，代理第一次沒指定帳號就呼叫 Codex 會被擋一次，
+    訊息說先查額度、選帳號；要用預設登入就再送一次。每個代理各一次（子代理和主 session 共用 session id，所以用 agent id 區分）。
+    不擋：`login`、`logout`、`--help`、`--version`、用 export／變數寫 `CODEX_HOME` 的呼叫、Codex 被關掉、沒有登記帳號、hook 自己的環境已設 `CODEX_HOME`。
+  - 依擁有者今天的指示，修改 0.85.0 的規則「外掛只內建 `~/.codex`」：現在也內建 CodexSwitch 自己的 `~/.codex-acct`（PROTOCOL.md 第 8 節已改）。
+  - 測試：新的 `Tools/Debug/test_codexswitch.py`（假的登記表，不登入、不用真帳號）；拿掉這個檢查時測試會失敗；並檢查新檔案裡沒有真的帳號名稱和家目錄路徑。
+    其他測試一律指向不存在的帳號資料夾，避免讀到這台電腦真的登記表。
+  - 舊的 CodexSwitch repo 和使用者層的 `codexswitch` skill 連結，等兩台都裝好這版再停用、拿掉。
+
 ## 0.90.2
 
 - **browser skill 加了「在背景分頁操作」一節**（擁有者 2026-12-12：CE-1 分享的 8 點裡寫通用的幾點）：背景分頁要開模擬焦點才能上傳／打字；
@@ -4106,6 +4122,30 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.91.0
+
+- **CodexSwitch moves into the plugin: several Codex accounts, each call run as the one that still has quota** (owner
+  2026-12-12: 「請把 CodexSwitch skill 及程式納入本 plugin」, after CE-1, told to use Codex, called the default login; ADR
+  `Memory/tasks/20261212-150800-codexswitch-into-plugin/`, two review rounds).
+  - Program `hooks/codexswitch.py` (the standalone repository's a656dba), run through the launcher:
+    `bash ~/.claude/dispatch-guard/run.sh codexswitch.py quota --json`; Windows `run.cmd`. It finds `codex` on PATH or in
+    the VS Code extension. Account data does not move: still `~/.codex-acct` (`CODEXSWITCH_ROOT` overrides); nothing to
+    re-register.
+  - Skill `codexswitch` (`skills/codexswitch/SKILL.md`, zh-TW reference beside it): read the quota, pick an account, call
+    with a literal `CODEX_HOME=<folder>`, switch on a quota failure. No person's path or account name. README gains
+    registering and deleting accounts.
+  - **New guard `guard_codex_account` (owner: 「第一次擋下來」):** while accounts are registered, an agent's first Codex call
+    that names no account is refused once with what to do; sent again, it goes through (the default login on purpose).
+    Once per agent - a sub-agent shares its parent's session id, so the mark carries the agent id. Not refused: `login`,
+    `logout`, `--help`, `--version`, `CODEX_HOME` written as an export or variable, Codex switched off, no registry, or the
+    hook's own environment setting `CODEX_HOME`.
+  - On the owner's instruction this amends 0.85.0's "only `~/.codex` is built in": CodexSwitch's own `~/.codex-acct` is
+    built in too (PROTOCOL.md section 8 updated).
+  - Tests: new `Tools/Debug/test_codexswitch.py` (a fake registry; no login, no real account); removing the guard row
+    fails it; a check that no real account name or home path is in the new files. Every other test points at a missing
+    account root, so a machine's real registry never reaches them.
+  - The old CodexSwitch repository and the user-level `codexswitch` skill link are retired once both machines run this.
 
 ## 0.90.2
 

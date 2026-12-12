@@ -1393,6 +1393,20 @@ bash ~/.claude/dispatch-guard/run.sh usage.py --codex-verdict          # 加 --j
 ⭐ 多個 Codex 帳號（0.85.0）：用 `CODEX_HOME=<絕對路徑> codex ...` 指定帳號的呼叫，會依那個帳號的額度判斷；
 `--codex-verdict --codex-home <資料夾>` 查那個帳號（第一行以 `Codex [<資料夾>]:` 開頭）。細節見 PROTOCOL.md 第 8 節。
 
+⭐ **CodexSwitch 隨外掛一起裝（0.91.0）：一次用多個 Codex 帳號。** 一個帳號 = 一個 `CODEX_HOME` 資料夾，放在
+`~/.codex-acct/<名稱>/`（設 `CODEXSWITCH_ROOT` 可改位置）。代理用 `codexswitch` skill 查額度、挑帳號
+（`bash ~/.claude/dispatch-guard/run.sh codexswitch.py quota --json`）。有登記帳號時，代理第一次沒指定帳號就呼叫 Codex
+會被擋一次（每個代理一次），要用預設登入就再送一次。
+- **登記帳號（只有你能做，要在終端機）：** `bash ~/.claude/dispatch-guard/run.sh codexswitch.py` 開選單：
+  1) 登記帳號、2) 列出帳號與額度、3) 顯示 CODEX_HOME、4) 刪除帳號。登記時會一步一步問：名稱（英數、`_`、`-`）；
+  登入方式（1 標準登入，macOS 上可以把登入頁開在你選的、已開著的瀏覽器；2 裝置碼登入；d 一般 `codex login`）；
+  最後用 `codex login status` 確認，並檢查不是重複的登入（同一人在不同工作區不算重複，因為額度是分工作區算的）。
+  Windows 請在 cmd 或 PowerShell 用 `%USERPROFILE%\.claude\dispatch-guard\run.cmd codexswitch.py`，不要在 Git Bash／mintty 裡開
+  （那裡偵測不到終端機，只會印說明）。
+- **刪除帳號：** 選單 4，或 `codexswitch.py remove <名稱|id>`；要輸入帳號名稱確認，無法復原。
+- **檔案：** 每個帳號的登入（權限 0600）、索引 `registry.json`、額度快取 `quota.json`，都在帳號根目錄，不在任何 repo 裡。
+- 使用多個帳號是否符合服務條款，請自行確認。舊的獨立 CodexSwitch repo 已停用，以這裡為準。
+
 ⛔ **第一行要以 `Codex:` 開頭才算數。** 0.76.0 以前的版本不認得這個參數，會改印 Claude 的用量結論，離開碼還重疊
 （兩邊的 0 都是 GO；舊版的 2 是 STOP，這裡是 WAIT）。其他輸出一律當成 `UNAVAILABLE not-installed`。
 
@@ -3360,6 +3374,23 @@ answer shared by the whole machine. Exit codes: `0 GO`, `1 PACE`, `2 WAIT <time>
 ⭐ Several Codex accounts (0.85.0): a call that selects one with `CODEX_HOME=<absolute dir> codex ...` is
 judged by that account; `--codex-verdict --codex-home <dir>` reads it (its line starts `Codex [<dir>]:`).
 Details in PROTOCOL.md section 8.
+
+⭐ **CodexSwitch ships with the plugin (0.91.0): several Codex accounts at once.** One account = one `CODEX_HOME`
+folder under `~/.codex-acct/<name>/` (`CODEXSWITCH_ROOT` moves it). Agents use the `codexswitch` skill to read the quota
+and pick an account (`bash ~/.claude/dispatch-guard/run.sh codexswitch.py quota --json`). While accounts are registered,
+an agent's first Codex call that names no account is refused once (per agent); sent again, it goes through.
+- **Registering accounts (you only, in a terminal):** `bash ~/.claude/dispatch-guard/run.sh codexswitch.py` opens the
+  menu: 1) register, 2) list accounts with quota, 3) show CODEX_HOME, 4) delete. Registering asks one thing at a time:
+  a label (letters, digits, `_`, `-`); how to log in (1 standard - on macOS the login page can open in a running browser
+  you pick; 2 device code; d plain `codex login`); then it checks `codex login status` and refuses a duplicate login
+  (the same person in another workspace is not a duplicate: quota is per workspace). On Windows run
+  `%USERPROFILE%\.claude\dispatch-guard\run.cmd codexswitch.py` from cmd or PowerShell, not Git Bash/mintty (no terminal
+  is detected there, so it prints the help).
+- **Deleting an account:** menu 4, or `codexswitch.py remove <name|id>`; you type the name to confirm; it cannot be undone.
+- **Files:** each account's login (mode 0600), the index `registry.json` and the quota cache `quota.json`, all under the
+  account root, never in a repository.
+- Whether several accounts fit your provider's terms is yours to check. The former standalone CodexSwitch repository is
+  retired; this is the live copy.
 
 ⛔ **Trust it only when the first line starts with `Codex:`.** A plugin older than 0.76.0 does not
 know the flag and prints the CLAUDE verdict, with overlapping exit codes (0 is GO in both; 2 is STOP

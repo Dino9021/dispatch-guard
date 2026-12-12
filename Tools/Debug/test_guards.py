@@ -35,6 +35,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _debugpaths import fresh_scratch, repo_path, scratch_dir  # noqa: E402
+# ⛔ 0.91.0: guard_codex_account reads the CodexSwitch registry. Point it at a folder that does not exist, so a
+# machine with real accounts does not refuse the Codex cases here (test_codexswitch.py builds its own registry).
+os.environ.setdefault("CODEXSWITCH_ROOT", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                        "scratch", "no-codexswitch-root"))
 
 GIT_ID = ["-c", "user.name=dg check", "-c", "user.email=check@example.invalid",
           "-c", "commit.gpgsign=false"]

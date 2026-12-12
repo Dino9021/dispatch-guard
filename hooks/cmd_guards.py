@@ -73,6 +73,8 @@ GUARD_DEFAULTS = {
     # decisions live in codex_usage.py; these rows only feed them the command.
     "codex_gate": True,                 # deny: a Codex call at a server-measured WAIT, or OFF
     "guard_reset_credit": True,         # deny: sending the method that spends a reset credit
+    # 0.91.0, ADR Memory/tasks/20261212-150800-codexswitch-into-plugin: owner 「第一次擋下來」.
+    "guard_codex_account": True,        # deny once per agent: a Codex call naming no account while CodexSwitch has some
     # 0.78.0, ADR Memory/tasks/20261112-074900-wake-checkin-enforced: owner 「強制」.
     "guard_wake_checkin": True,         # deny once: first write/commit after a resume, until checked in
 }
@@ -1336,6 +1338,52 @@ def g_codex_gate(payload, ctx, segs):
     return _v(DENY, "codex_gate", got[0], got[1])
 
 
+def g_codex_account(payload, ctx, segs):
+    """A Codex call that names no account while CodexSwitch has accounts registered: refused ONCE per agent (0.91.0).
+
+    Owner 2026-12-12: an agent told to use Codex called the default login instead of picking an account by quota, and
+    chose 「第一次擋下來」 - the first account-less call of each agent is refused with what to do; sent again it goes
+    through (the default login on purpose). Per AGENT: a sub-agent shares its parent's session id, so the mark carries
+    `agent_id` (round-1 B2). Not refused: an UNKNOWN home (export, variable - `call_homes`), `login`/`logout`/`--help`,
+    a hook environment that sets CODEX_HOME, Codex switched off, no registry. The mark is spent only when enabled and
+    only when it could be written (round 1 N2, round 2 M1)."""
+    import codex_usage
+    cmd = command_of(payload)
+    if "codex" not in cmd.lower() or os.environ.get("CODEX_HOME"):
+        return None
+    if codex_usage.is_off(codex_usage.codex_config(ctx["sdir"])):
+        return None
+    bare = [a for a, h in codex_usage.call_homes(cmd, _shell(payload))
+            if h is None and not (a and a[0] in ("login", "logout")) and "--help" not in a and "-h" not in a]
+    if not bare:
+        return None
+    import codexswitch
+    n = codexswitch.registered_accounts()
+    if not n:
+        return None
+    agent = payload.get("agent_id")
+    mark = ctx["state"]("codex-account-nagged" + ("-" + re.sub(r"[^A-Za-z0-9_-]", "_", str(agent))[:64] if agent else ""))
+    if os.path.exists(mark):
+        return None
+    cfg = ctx.get("cfg") or {}
+    msg = ("dispatch gate: refused ONCE - this Codex call names no account, and %d Codex account%s %s registered on "
+           "this machine with CodexSwitch. Pick one by its quota first: load the `dispatch-guard:codexswitch` skill, run "
+           "`bash ~/.claude/dispatch-guard/run.sh codexswitch.py quota --json` (Windows: "
+           "`%%USERPROFILE%%\\.claude\\dispatch-guard\\run.cmd codexswitch.py quota --json`), then call Codex as "
+           "`CODEX_HOME=<codex_home exactly as printed> codex ...`. To use the default login on purpose, send the "
+           "same call again: it is allowed. This happens once per agent."
+           % (n, "" if n == 1 else "s", "is" if n == 1 else "are"))
+    screen = ("dispatch-guard: a Codex call without an account was refused once; the agent is asked to pick an account "
+              "by quota with CodexSwitch.")
+    if not _truthy(cfg.get("guard_codex_account"), GUARD_DEFAULTS["guard_codex_account"]):
+        return _v(DENY, "guard_codex_account", msg, screen)   # logged as CMD-DISABLED; the mark is not spent
+    if not _write(mark, "1"):
+        ctx["log"]("CODEX-ACCOUNT mark not writable - allowed (agent=%s)" % (agent or "main"))
+        return None
+    ctx["log"]("CODEX-ACCOUNT refused once agent=%s accounts=%d" % (agent or "main", n))
+    return _v(DENY, "guard_codex_account", msg, screen)
+
+
 _RESET_REFUSAL = ("dispatch gate: REFUSED - this would spend one of the Codex account's free reset "
                   "credits. The owner's decision: never use them. When Codex is at its limit, "
                   "carry on without it until the reset time the Codex verdict names.")
@@ -1411,6 +1459,8 @@ GUARDS = (
     # shape and would otherwise stop at the warning (review N4).
     ("guard_held_delete", g_held_delete),
     # Before the relative-cd WARNING, for the same reason: `cd x && codex exec …` (ADR D7).
+    # 0.91.0: the account question first - a refused call needs no usage verdict.
+    ("guard_codex_account", g_codex_account),
     ("codex_gate", g_codex_gate),
     ("guard_relative_cd", g_relative_cd),
 )
