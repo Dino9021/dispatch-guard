@@ -382,8 +382,9 @@ def handoffs(ts):
             if kind == "tool_use" and p[1] in WRITE_TOOLS:
                 fp = p[2].get("file_path")
                 if isinstance(fp, str) and os.path.basename(fp) == "HANDOFF.md" and os.path.isfile(fp):
-                    seen[fp] = os.path.getmtime(fp)
-    return sorted(seen, key=lambda f: -seen[f])
+                    # one entry per file: Windows paths differ only in case (WIN review nit, 0.92.0)
+                    seen.setdefault(os.path.normcase(os.path.abspath(fp)), (fp, os.path.getmtime(fp)))
+    return [v[0] for v in sorted(seen.values(), key=lambda v: -v[1])]
 
 
 def ending(ts):

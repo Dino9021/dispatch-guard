@@ -895,6 +895,21 @@ PowerShell 安裝說明裝好。
 ⚠ **它管不到的：** 用 Bash 跑的 claude-mem 搜尋（`npx claude-mem search`、claude-mem-cowork 外掛）、
 claude-mem 的 server 模式、agent 自己寫錯的專案名。完整清單在 `PROTOCOL.md` §4。
 
+## claude-mem 的暫停門檻：問你一次（0.93.0）
+
+claude-mem 的記憶整理用的是同一個 Claude 方案的額度。它會在額度用完之前先暫停：某個時段用到約 92～95%，或用量超過 85% 且離
+5 小時重設不到 15 分鐘時。每次約停 30 分鐘，額度重設或換帳號也不會提早恢復；暫停期間的內容不會被整理成記憶，claude-mem 自己的文件
+說這些空白之後不會補做。dispatch-guard 本來就會隨用量放慢代理，所以把門檻改成 1（用完才停）可以少掉很多記憶空白；代價是
+claude-mem 可能用掉你自己工作需要的最後一點額度，而且「重設前 15 分鐘」那條關不掉。
+
+- **新 session 開始時（有人在看、不是子代理）**，如果這台電腦裝了 claude-mem、門檻還沒設成 1，代理會告訴你原因、教你怎麼改
+  （`<claude-mem 資料夾>/settings.json` 的四個 `CLAUDE_MEM_QUOTA_THRESHOLD_*` 改成 `"1"`，再 `npx claude-mem restart`），
+  並問要不要替你改。沒回答的話，同一台電腦一天最多問一次。
+- **你說「幫我改」**：`bash ~/.claude/dispatch-guard/run.sh claude_mem_check.py --apply` 只改那四個值、保留檔案權限、
+  不複製設定檔（裡面有 claude-mem 的金鑰），記下原本的值；`--undo` 改回去。付費加購額度的門檻不動。
+  ⚠ **這是 dispatch-guard 唯一會寫入 claude-mem 檔案的地方**（擁有者 2026-12-16 同意），其他地方仍然只讀。
+- **你說不用、或自己改好了**：這台電腦以後都不再問。`--status` 看目前狀態；`claude_mem_notice: false` 整個關掉提醒。
+
 
 ## 怎麼看那些數字
 
@@ -2856,6 +2871,25 @@ gate adds this project's name before such a call goes out.
 ⚠ **What it does not reach:** claude-mem searches run through Bash (`npx claude-mem search`,
 the claude-mem-cowork plugin), claude-mem's server mode, and a project name the agent got
 wrong itself. The full list is in `PROTOCOL.md` §4.
+
+## claude-mem's pause thresholds: asked once (0.93.0)
+
+claude-mem's memory capture runs on the same Claude plan. It pauses before the plan is used up: at about 92-95% of a
+window, or at 85% or more in the last 15 minutes before a 5-hour reset. Each pause lasts about 30 minutes and does not end
+at the reset or after a sign-in change; what happens meanwhile is never summarised, and claude-mem's own docs say those
+gaps are not filled in later. dispatch-guard already slows agents as usage rises, so thresholds of 1 (pause only when used
+up) lose less memory; the trade-off is that claude-mem may spend the last of the allowance your own work needs, and the
+15-minute rule cannot be switched off.
+
+- **At an attended session start (never a sub-agent)**, with claude-mem installed and the thresholds below 1, the agent
+  explains why, teaches the change (the four `CLAUDE_MEM_QUOTA_THRESHOLD_*` keys in `<claude-mem dir>/settings.json` set
+  to `"1"`, then `npx claude-mem restart`), and asks whether to make it. Unanswered, it comes back at most once a day.
+- **"Do it"**: `bash ~/.claude/dispatch-guard/run.sh claude_mem_check.py --apply` changes only those four values, keeps the
+  file's mode, makes no copy of the file (it holds claude-mem's credentials) and remembers the old values; `--undo` puts
+  them back. The paid-overage threshold is never touched. ⚠ **This is the one place dispatch-guard writes a claude-mem
+  file** (owner, 2026-12-16); everywhere else it only reads.
+- **"No", or you changed it yourself**: this machine is never asked again. `--status` shows the state;
+  `claude_mem_notice: false` turns the question off.
 
 
 ## Seeing the numbers

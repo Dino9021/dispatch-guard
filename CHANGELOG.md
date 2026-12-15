@@ -33,6 +33,19 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.93.0
+
+- **claude-mem 的暫停門檻：問你一次、說明原因、教你改，也可以代勞**（擁有者 2026-12-16：「讓我們的 plugin 會主動去檢查 claude-mem 的
+  門檻設定，並提醒使用者要去改門檻……要記住使用者選擇，之後就不要再問」、「教使用者怎麼改，同時問使用者要不要幫他改……」；
+  ADR `Memory/tasks/20261216-020000-claude-mem-threshold-notice/`，兩輪審查通過）。
+  - 新 session 開始時（有人在看、不是子代理），這台電腦裝了 claude-mem、而且門檻還沒設成 1，代理會說明為什麼建議改、教你怎麼改，
+    並問要不要代勞；沒回答的話同一台電腦一天最多問一次，同時開很多 session 也只問一次。
+  - 你說「幫我改」：`claude_mem_check.py --apply` 只改四個門檻、安全寫入、保留檔案權限、不複製設定檔，`--undo` 可改回。
+    付費加購額度的門檻不動。這是 dispatch-guard 唯一寫入 claude-mem 檔案的地方（擁有者同意）。
+  - 回答過（好或不用）、或你自己改好了，這台電腦以後都不再問。開關 `claude_mem_notice`。
+  - 測試：新的 `Tools/Debug/test_claude_mem_check.py`（假的 claude-mem）；拿掉「記住選擇」測試會失敗。
+- **接手工具小修正（WIN 審查）**：Windows 上同一份 HANDOFF.md 路徑只差大小寫時，只列一次。
+
 ## 0.92.0
 
 - **新 skill `takeover`：新 session 接手先前 session 的角色和工作**（擁有者 2026-12-16：換帳號後原本的 session 出現「this session can't
@@ -4137,6 +4150,21 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.93.0
+
+- **claude-mem's pause thresholds: asked once, with the reason, taught, and done on request** (owner 2026-12-16: check
+  claude-mem's thresholds, remind with the reason, remember the answer, never ask again; then 「教使用者怎麼改，同時問使用者要不要
+  幫他改」; ADR `Memory/tasks/20261216-020000-claude-mem-threshold-notice/`, two review rounds).
+  - At an attended session start (not a sub-agent), with claude-mem installed and its thresholds below 1, the agent says
+    why, teaches the change and asks whether to make it; unanswered, at most once a day per machine, once across many
+    simultaneous sessions.
+  - "Do it": `claude_mem_check.py --apply` sets only the four thresholds, atomically, keeping the file mode, with no copy
+    of the file; `--undo` restores them. The paid-overage threshold is never touched. The one place dispatch-guard writes a
+    claude-mem file (owner-approved).
+  - Answered (yes or no), or changed by the owner, it never asks again on that machine. Switch `claude_mem_notice`.
+  - Tests: new `Tools/Debug/test_claude_mem_check.py` (a fake claude-mem); removing the remembered-answer check fails it.
+- **takeover nit (WIN review):** a HANDOFF.md whose Windows paths differ only in case is listed once.
 
 ## 0.92.0
 

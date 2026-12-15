@@ -47,6 +47,8 @@ CHECKS = [
     ("codexswitch",   [os.path.join(DEBUG_DIR, "test_codexswitch.py")]),
     # ⚠ 0.92.0: session takeover on SYNTHETIC transcripts; no real transcript is read.
     ("takeover",      [os.path.join(DEBUG_DIR, "test_takeover.py")]),
+    # ⚠ 0.93.0: claude-mem threshold notice on a FAKE claude-mem install (never the real ~/.claude-mem).
+    ("claude-mem threshold", [os.path.join(DEBUG_DIR, "test_claude_mem_check.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),

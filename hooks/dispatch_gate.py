@@ -181,6 +181,9 @@ DEFAULTS = {
     # RECONSTRUCTION prompt instead (see hooks/resume.py), which costs a chunk of the new
     # window rediscovering what the last one was doing.
     "require_handoff_past_soft": True,
+    # ⭐ 0.93.0 (ADR Memory/tasks/20261216-020000-claude-mem-threshold-notice): when claude-mem is installed and its
+    # plan-usage pause thresholds are below 1, ask the owner once (at most once a day until answered, never after).
+    "claude_mem_notice": True,
     # ⭐ ARM THE RESUME AUTOMATICALLY once there is something worth resuming. Default ON.
     # The one thing the owner cannot recover from is a run that ends with nobody having
     # armed anything - the handoff is on disk and nothing ever reads it. ⚠ Arming is
@@ -4948,6 +4951,14 @@ def on_session_start(payload, root, sdir, cfg):
              cowork_wake_note(payload, root, sdir, cfg),
              # ⭐ 0.86.2: the unattended declaration ends at a start or restart
              end_unattended_at_start(payload, root, sdir)]
+    # ⭐ 0.93.0: claude-mem's pause thresholds - asked once per machine, attended starts only, never a sub-agent.
+    # Wrapped: a check of another plugin must never take the start's other notes down.
+    if attended() and not payload.get("agent_id"):
+        try:
+            import claude_mem_check
+            pairs.append(claude_mem_check.notice(sdir, enabled=bool(cfg.get("claude_mem_notice", True))))
+        except Exception as exc:
+            log(root, "CLAUDE-MEM-NOTICE-FAILED %r" % (exc,))
     # ⭐ 0.87.0 D5: AFTER the 0.86.2 line - a start ends the declaration first. Wrapped: a warning
     # must never take the start's other notes down.
     try:
