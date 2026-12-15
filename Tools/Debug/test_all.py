@@ -45,6 +45,8 @@ CHECKS = [
     ("cli usage",     [os.path.join(DEBUG_DIR, "test_cli_usage.py")]),
     # ⚠ 0.91.0: CodexSwitch in the plugin - a fake registry and a fake codex; no login, no real account.
     ("codexswitch",   [os.path.join(DEBUG_DIR, "test_codexswitch.py")]),
+    # ⚠ 0.92.0: session takeover on SYNTHETIC transcripts; no real transcript is read.
+    ("takeover",      [os.path.join(DEBUG_DIR, "test_takeover.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),

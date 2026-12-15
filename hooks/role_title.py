@@ -202,6 +202,25 @@ def restore_prompt(payload, name, sid, config_dir=None):
     return name, "", None
 
 
+def takeover_prompt(payload, name, sid, config_dir=None):
+    """UserPromptSubmit after `takeover.py claim-name N` (0.92.0, ADR Memory/tasks/20261216-005500-session-takeover
+    R2-4/F4): (title or None, line, once-marker or None, done). `done` = the marker may go. Same collision guard as
+    the role path: never a name another live session holds - the old tab is closed first."""
+    if not NAME_OK.match(name or ""):
+        return None, "", None, True
+    if (payload.get("session_title") or "").strip() == name:
+        return None, "", None, True
+    holder = name_holder(name, sid, config_dir)
+    if holder is None:
+        return None, (" dispatch-guard: the session registry could not be read, so this session was not named %s "
+                      "(it must never take a name another live session holds)." % name), "takeover-noregistry", True
+    if holder:
+        return None, (" dispatch-guard: another live session (%s) still holds the name %s - the session this one took "
+                      "over. Ask the owner to close that tab; the name is set at the next prompt after that."
+                      % (holder, name)), "takeover-taken", False
+    return name, " dispatch-guard: this session took over %s and is now named %s." % (name, name), None, True
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
@@ -229,6 +248,15 @@ def main():
                 title = None                     # no memory of N: never leave the session on N_
         if not title:
             title, line, once = decide(payload, root, cfg, attended=dg.attended())
+    elif (event == "UserPromptSubmit" and sid and dg.attended() and not payload.get("agent_id")
+          and os.path.exists(dg.state_path(sdir, sid, "takeover-name"))):
+        tmark = dg.state_path(sdir, sid, "takeover-name")
+        title, line, once, done = takeover_prompt(payload, _read(tmark), sid)
+        if done:
+            try:
+                os.remove(tmark)
+            except OSError:
+                pass
     elif event == "UserPromptSubmit" and pending and os.path.exists(pending):
         name = _read(pending)
         try:

@@ -1407,6 +1407,11 @@ bash ~/.claude/dispatch-guard/run.sh usage.py --codex-verdict          # 加 --j
 - **檔案：** 每個帳號的登入（權限 0600）、索引 `registry.json`、額度快取 `quota.json`，都在帳號根目錄，不在任何 repo 裡。
 - 使用多個帳號是否符合服務條款，請自行確認。舊的獨立 CodexSwitch repo 已停用，以這裡為準。
 
+⭐ **接手先前 session 的工作（0.92.0，skill `takeover`）。** 換了登入後原本的 session 不能再對話、當機、或停在用量上限時：
+關掉舊分頁，開新 session 說「請接手 <角色>」。新 session 用 `takeover.py` 找到這台電腦上那個角色的舊對話紀錄，原文讀出最後幾輪、
+它是怎麼結束的、它寫過的 HANDOFF.md，需要時再讀任何一段，然後接下角色名稱繼續做。只讀，不改舊紀錄、不碰帳號綁定；
+內容不過濾，只有憑證類的值會遮蔽；新舊不是同一個組織（或查不到）時要你同意才讀。細節見 `skills/takeover/SKILL.md`。
+
 ⛔ **第一行要以 `Codex:` 開頭才算數。** 0.76.0 以前的版本不認得這個參數，會改印 Claude 的用量結論，離開碼還重疊
 （兩邊的 0 都是 GO；舊版的 2 是 STOP，這裡是 WAIT）。其他輸出一律當成 `UNAVAILABLE not-installed`。
 
@@ -3391,6 +3396,14 @@ an agent's first Codex call that names no account is refused once (per agent); s
   account root, never in a repository.
 - Whether several accounts fit your provider's terms is yours to check. The former standalone CodexSwitch repository is
   retired; this is the live copy.
+
+⭐ **Taking over an earlier session's work (0.92.0, skill `takeover`).** When a session cannot continue after a sign-in
+change, crashed, or stopped at a usage limit: close its tab, open a new session and say 「請接手 <role>」 ("take over
+<role>"). The new session uses `takeover.py` to find that role's transcript on this machine, reads the last turns, how it
+ended and the HANDOFF.md files it wrote, verbatim, reads any other part on demand, then takes the role's name and
+continues. Read-only: no transcript is changed and the account binding is not touched. Nothing is filtered except
+credential-like values; when the organizations differ (or are unknown) it reads only after you agree. Details:
+`skills/takeover/SKILL.md`.
 
 ⛔ **Trust it only when the first line starts with `Codex:`.** A plugin older than 0.76.0 does not
 know the flag and prints the CLAUDE verdict, with overlapping exit codes (0 is GO in both; 2 is STOP

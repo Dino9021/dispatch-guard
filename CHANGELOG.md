@@ -33,6 +33,21 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.92.0
+
+- **新 skill `takeover`：新 session 接手先前 session 的角色和工作**（擁有者 2026-12-16：換帳號後原本的 session 出現「this session can't
+  continue on your current sign-in」，Claude Code 的 copy 又常失敗；要「接手相同的角色名稱並繼續原本的任務」，內容不能少；
+  ADR `Memory/tasks/20261216-005500-session-takeover/`，兩輪審查通過）。用法：關掉舊分頁，開新 session 說「請接手 <角色>」。
+  - 工具 `hooks/takeover.py`（`bash ~/.claude/dispatch-guard/run.sh takeover.py`）：`find` 用角色用過的任何名字找出這台電腦上的舊 session；
+    `index` 每一輪一行；`show` / `tail` 原文讀出（你的訊息、代理的完整回覆、每個動作和結果、它看過的附加資訊；代理忙時你插進來的訊息、
+    其他代理傳來的訊息也算）；`tail` 最後會說它怎麼結束的（最後一個動作沒有結果、最後一輪沒有回覆）並列出它寫過的每份 HANDOFF.md。
+  - 只讀：不改、不搬、不複製任何對話紀錄，也不碰 session 綁定的帳號資料；新 session 用自己的登入工作。
+  - 內容不過濾（擁有者指示）；只有 token、密碼、API key 這類憑證欄位顯示成 `<redacted>`。
+  - 先比對新舊 session 是否同一個組織：相同就直接讀；不同或查不到，要擁有者在對話裡同意才讀（只顯示相同／不同／不明，不印編號）。
+  - 改名：有角色登記檔的專案照舊機制；沒有的用 `takeover.py claim-name <名字>`，擁有者下一句話時、沒有其他開著的 session 用這個名字時改名
+    （`role_title.py` 新增這條路徑）。
+  - 測試：新的 `Tools/Debug/test_takeover.py`（假造的對話紀錄）；拿掉憑證遮蔽、組織把關、插話訊息讀取，測試都會失敗。
+
 ## 0.91.0
 
 - **CodexSwitch 納入外掛：多個 Codex 帳號，每次呼叫用還有額度的那個**（擁有者 2026-12-12：「請把 CodexSwitch skill 及程式納入本 plugin」，
@@ -4122,6 +4137,29 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.92.0
+
+- **New skill `takeover`: a new session takes over an earlier session's role and work** (owner 2026-12-16: after a sign-in
+  change the old session says "this session can't continue on your current sign-in" and Claude Code's copy often fails;
+  "take over the same role name and continue the task", with nothing lost; ADR
+  `Memory/tasks/20261216-005500-session-takeover/`, two review rounds). Use: close the old tab, open a new session, say
+  「請接手 <role>」.
+  - Tool `hooks/takeover.py` (`bash ~/.claude/dispatch-guard/run.sh takeover.py`): `find` locates the earlier session on
+    this machine by any name the role ever had; `index` is one line per turn; `show` / `tail` print turns verbatim (the
+    owner's messages, the assistant's full replies, every tool call and result, the context it saw; prompts typed while it
+    was busy and peer messages count too); `tail` ends with how it ended (an unanswered last action, a last turn without a
+    reply) and every HANDOFF.md it wrote.
+  - Read-only: no transcript is edited, moved or copied, and the session's account binding is not touched; the new
+    session works under its own sign-in.
+  - Nothing is filtered (owner's instruction); only a credential-like value (token, password, API key) prints as
+    `<redacted>`.
+  - The organizations are compared first: the same -> read; different or unknown -> only after the owner agrees in the
+    conversation (only same/different/unknown is shown, never an id).
+  - Naming: projects with role check-ins as before; otherwise `takeover.py claim-name <name>` names the session at the
+    owner's next prompt when no other open session holds the name (a new path in `role_title.py`).
+  - Tests: new `Tools/Debug/test_takeover.py` (synthetic transcripts); removing the credential floor, the organization
+    check or the queued-prompt reading fails it.
 
 ## 0.91.0
 
