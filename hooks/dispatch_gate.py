@@ -928,6 +928,20 @@ def auto_task_reason(root, cfg, env=None):
 
 
 def maybe_install_vscode_task(root, cfg, sdir=None):
+    """The SessionStart entry: _vscode_task_note() with install.py's prints sent to stderr.
+
+    ⛔ A HOOK'S STDOUT IS ITS ANSWER. install.py is also a command a person runs, so it
+    prints its progress - and allow_automatic_tasks() printed "could not find VS Code's user
+    settings.json" straight into the SessionStart JSON on a machine with a VS Code user folder
+    but no settings.json (found by WIN, 2026-12-16; owner: 「把開 session 時的提示改走
+    stderr」). Redirecting here catches every print on this path, including ones added later.
+    """
+    import contextlib
+    with contextlib.redirect_stdout(sys.stderr):
+        return _vscode_task_note(root, cfg, sdir)
+
+
+def _vscode_task_note(root, cfg, sdir=None):
     """Keep the watcher task correct - in VS Code's USER tasks file.
 
     Returns (context, screen): the first for the model, the second for the person. ⛔ A note
@@ -4951,14 +4965,9 @@ def on_session_start(payload, root, sdir, cfg):
              cowork_wake_note(payload, root, sdir, cfg),
              # ⭐ 0.86.2: the unattended declaration ends at a start or restart
              end_unattended_at_start(payload, root, sdir)]
-    # ⭐ 0.93.0: claude-mem's pause thresholds - asked once per machine, attended starts only, never a sub-agent.
-    # Wrapped: a check of another plugin must never take the start's other notes down.
-    if attended() and not payload.get("agent_id"):
-        try:
-            import claude_mem_check
-            pairs.append(claude_mem_check.notice(sdir, enabled=bool(cfg.get("claude_mem_notice", True))))
-        except Exception as exc:
-            log(root, "CLAUDE-MEM-NOTICE-FAILED %r" % (exc,))
+    # ⛔ 0.93.2: claude-mem's question is NO LONGER asked here - see claude_mem_prompt() (ADR
+    # 20261216-020000-claude-mem-threshold-notice, Amendment 1). Here it reached whichever session started first and was
+    # marked asked at once; on Apo-A1 that session's agent skipped it while the owner was typing.
     # ⭐ 0.87.0 D5: AFTER the 0.86.2 line - a start ends the declaration first. Wrapped: a warning
     # must never take the start's other notes down.
     try:
@@ -5368,6 +5377,55 @@ def note_unattended_declaration(payload, root, sdir, cfg, sid):
             % hit)
 
 
+def _read_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def claude_mem_prompt(payload, root, sdir, cfg, sid):
+    """(context, screen) for claude-mem's threshold question, or ("", "") (0.93.2, ADR 20261216-020000 Amendment 1).
+
+    Only the OWNER'S prompt counts, and a prompt that does not count leaves the session's first-prompt decision for later:
+    attended, no agent_id, the switch on, the session not unattended-declared (the GATE decides that, never the text -
+    Apo-A1's agent skipped the 0.93.0 question by remembering a declaration the gate had already ended), and not a peer's
+    message, a task notification or a gate wake prompt. claude_mem_check.prompt_notice() then decides once per session.
+    """
+    if not (sid and attended() and not payload.get("agent_id") and cfg.get("claude_mem_notice", True)):
+        return "", ""
+    if os.path.exists(state_path(sdir, sid, "unattended-declared")):
+        return "", ""
+    text = payload.get("prompt")
+    if not isinstance(text, str) or not text.strip():
+        return "", ""
+    origin = payload.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "peer":
+        return "", ""
+    if not _PEER_BLOCK.sub("", text).strip():
+        return "", ""
+    head = text.lstrip()
+    if head.startswith("<task-notification") or head.startswith(WAKE_MARK):
+        return "", ""
+    import claude_mem_check
+    started = None
+    try:
+        with open(state_path(sdir, sid, "start"), encoding="utf-8") as f:
+            got = json.loads(f.read().strip() or "null")
+        if isinstance(got, dict) and isinstance(got.get("at"), (int, float)):
+            started = float(got["at"])
+    except (OSError, ValueError):
+        pass
+    if started is None:
+        started = session_start(sdir, sid)
+    ctx, screen, line = claude_mem_check.prompt_notice(sdir, sid, started,
+                                                       state_path(sdir, sid, claude_mem_check.SEEN))
+    if line:
+        log(root, line)
+    return ctx, screen
+
+
 def on_user_prompt(payload, root, sdir, cfg):
     """The wind-down net, ported from claude-pacer's budget-guard.
 
@@ -5422,6 +5480,19 @@ def on_user_prompt(payload, root, sdir, cfg):
     wake_ctx, wake_screen = cowork_wake_note(payload, root, sdir, cfg)
     wk = wake_ctx or ""
     ws = (" dispatch-guard: " + wake_screen) if wake_screen else ""
+    # ⭐ 0.93.2: claude-mem's question at the OWNER'S first prompt of a session (ADR 20261216-020000, Amendment 1) - not
+    # in the PACE/STOP first-warning branch (its line must come first, B1) and not at STOP: such a prompt is not counted.
+    if v["verdict"] != "STOP" and not (v["verdict"] == "PACE" and _read_state(state_path(sdir, sid, "warned")) != "PACE"):
+        try:
+            cm_ctx, cm_screen = claude_mem_prompt(payload, root, sdir, cfg, sid)
+        except Exception as exc:
+            log(root, "CLAUDE-MEM-PROMPT-FAILED %r" % (exc,))
+            cm_ctx = cm_screen = ""
+        if cm_ctx:
+            wk += cm_ctx
+            # Always on its own line: every branch prints `for_screen(note) + ws` (then strips), so a
+            # bare cm_screen was glued onto a stand-down or wall-hit note (MAC review of 0.93.2).
+            ws = ws + "\n" + cm_screen
     if v["verdict"] not in ("PACE", "STOP"):
         # ⭐ THE RELAXED BANDS ARM HERE TOO (0.68, owner 2026-10-01 「要加」): a GO that is only a
         # relaxed PACE/STOP is a closing window. No acknowledgement line - it is not a wind-down -
@@ -6692,6 +6763,23 @@ def selftest():
             assert _install.automatic_tasks_value(sfile) is None, "a commented-out line counted"
             os.remove(sfile)
             assert _install.automatic_tasks_value(sfile) is None, "a missing file was not None"
+
+            # ⛔ NOTHING install.py PRINTS MAY REACH THE HOOK'S STDOUT - that is the JSON answer.
+            # The grant is stubbed with one that prints, as the real one does when it cannot
+            # find settings.json; it must land on stderr (the positive control), not stdout.
+            # Mutation-checked: without the redirect in maybe_install_vscode_task this fails.
+            import io as _io
+            assert not os.path.exists(up), "the task must be missing so the grant is reached"
+            _install.allow_automatic_tasks = lambda: print("LEAK-0931") or None
+            _out, _err, _so, _se = _io.StringIO(), _io.StringIO(), sys.stdout, sys.stderr
+            sys.stdout, sys.stderr = _out, _err
+            try:
+                maybe_install_vscode_task(tempfile.mkdtemp(), dict(DEFAULTS))
+            finally:
+                sys.stdout, sys.stderr = _so, _se
+            assert "LEAK-0931" in _out.getvalue() + _err.getvalue(), "the stub never ran"
+            assert "LEAK-0931" not in _out.getvalue(), "install.py printed into the hook's stdout"
+            assert "LEAK-0931" in _err.getvalue(), "the print reached neither stream"
         finally:
             _install.vscode_user_dirs = _saved_dirs
             _install.allow_automatic_tasks = _saved_grant

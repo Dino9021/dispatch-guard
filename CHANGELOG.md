@@ -33,6 +33,29 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.93.2
+
+- **claude-mem 的門檻問題改在你第一次開口時問，問題直接顯示在螢幕上**（ADR `Memory/tasks/20261216-020000-claude-mem-threshold-notice/`
+  修訂 1；擁有者 2026-12-16 選「改在你第一次開口時問」）。0.93.0 在 session 開始時把問題交給代理，並在交出去的當下就記成「問過了」：
+  Apo-A1 那台更新後，收到問題的是擁有者用「請繼續」接上的那個 session，它的代理照著提示裡「無人值守就跳過」這句、憑記憶裡前一天的
+  無人值守宣告跳過了（外掛自己的宣告標記在重開時就已結束），其他 session 又因為已記成問過而不問。
+  - 現在：每個 session 在**你第一次自己打字**時決定一次——問題顯示在螢幕上（中英文），代理被要求先用選項問你、再做你交代的事。
+    同一個 session 不問第二次（壓縮後也一樣）；同時開的幾個 session 只有一個問；還沒回答的話，之後新開的 session 會再問；
+    回答過就永遠不再問（不變）。
+  - 不算「你開口」的訊息（不問、也不佔掉這次機會）：其他 session 傳來的訊息、背景工作完成通知、外掛自己的喚醒訊息、子代理、
+    無人值守的 session（由外掛判斷，提示裡不再有「無人值守就跳過」這句）、還有用量 PACE 第一次警告那一輪與 STOP。
+  - gate log 記下問了哪個 session（`CLAUDE-MEM-ASKED`）或為什麼沒問（`CLAUDE-MEM-SKIPPED`）。
+  - 也包含 0.93.1（下一節）。
+  - 測試：`test_claude_mem_check.py` 改寫；拿掉每個 session 的標記、拿掉整台電腦的紀錄、拿掉「不是你的訊息」的過濾，測試都會失敗。
+
+## 0.93.1
+
+- **開 session 時，安裝程式的提示不再插進 hook 的回覆**（WIN 在 0.93.0 審查時發現的舊問題；擁有者 2026-12-16：「把開 session 時的提示改走
+  stderr」）。開 session 時外掛會檢查 VS Code 的使用量監看工作；如果電腦有 VS Code 使用者資料夾但沒有 settings.json，`install.py`
+  會印出「找不到 settings.json」，這段文字原本直接寫到 hook 的輸出，排在給 Claude Code 的 JSON 前面。現在這條路徑上
+  `install.py` 印的所有內容都改走 stderr；你自己手動執行 `install.py` 時看到的不變。
+  - 測試：gate selftest 用一個會印字的假授權函式，確認文字出現在 stderr、不在 stdout；拿掉這個修正測試會失敗。
+
 ## 0.93.0
 
 - **claude-mem 的暫停門檻：問你一次、說明原因、教你改，也可以代勞**（擁有者 2026-12-16：「讓我們的 plugin 會主動去檢查 claude-mem 的
@@ -4150,6 +4173,36 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.93.2
+
+- **claude-mem's threshold question is asked at the owner's first prompt, and shown on the screen** (ADR
+  `Memory/tasks/20261216-020000-claude-mem-threshold-notice/` Amendment 1; owner 2026-12-16 chose 「改在你第一次開口時問」).
+  0.93.0 handed the question to the agent at session start and marked it asked at that moment. On Apo-A1, after the
+  update, the session that got it was the one the owner resumed with 「請繼續」; its agent followed the notice's own "skip it
+  if the owner has declared this run unattended" from its memory of the previous day's declaration (the gate's marker had
+  ended at the restart), and every other session stayed silent because the machine was already marked.
+  - Now each session decides once, at the owner's FIRST prompt: the question is on the screen (zh + en) and the agent is
+    told to ask with AskUserQuestion before doing the request. Never twice in one session (a compaction included); of
+    several sessions started together only one asks; unanswered, a session started later asks again; answered, never
+    again (unchanged).
+  - Not the owner's prompt (neither asks nor uses up the chance): a peer's message, a task notification, a gate wake
+    prompt, a sub-agent, an unattended-declared session (the gate decides - the "skip if unattended" clause is gone), the
+    PACE first-warning prompt and STOP.
+  - The gate log records the session asked (`CLAUDE-MEM-ASKED`) or why not (`CLAUDE-MEM-SKIPPED`).
+  - Includes 0.93.1 (below).
+  - Tests: `test_claude_mem_check.py` rewritten; removing the per-session mark, the machine record, or the not-the-owner
+    filter each fails it.
+
+## 0.93.1
+
+- **At session start, the installer's messages no longer land in the hook's answer** (pre-existing, found by WIN in the
+  0.93.0 review; owner 2026-12-16: 「把開 session 時的提示改走 stderr」). The SessionStart check of the VS Code usage-watcher
+  task could reach `install.allow_automatic_tasks()`, which printed "could not find VS Code's user settings.json" to
+  stdout - ahead of the hook's JSON - on a machine with a VS Code user folder but no settings.json. Everything `install.py`
+  prints on that path now goes to stderr; running `install.py` by hand is unchanged.
+  - Test: the gate selftest stubs the grant with one that prints and checks the text reaches stderr, not stdout;
+    removing the fix fails it.
 
 ## 0.93.0
 
