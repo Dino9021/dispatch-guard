@@ -31,6 +31,36 @@ throwaway copy, is in `verification.md`, Part 2.
 published is the thing that was reviewed, and nothing of anybody else's goes missing on the
 way. Content correctness stays with whoever measured it.
 
+### Several sessions committing in one tree share one git index
+
+When every role commits its own files in one shared working tree (the common setup: ownership by path,
+each role commits its own paths), the index is shared too. Each line below took another session's work
+into somebody's commit, or overwrote it, in projects that ran this way for weeks (surveyed 2026-12-17):
+
+- `git add <path>` and then `git commit`: another session's staged hunk, invisible to your own `git diff`,
+  rides along. Commit by path in one step: `git commit -F <msg-file> -- <your paths>`; other sessions'
+  staged changes stay staged and stay out of your commit. A NEW file is not known to git yet, and
+  `commit -- <path>` refuses it (`pathspec ... did not match any file(s) known to git`): `git add <new file>`
+  first, then the same one-step commit.
+- A partial commit through a temporary index (`GIT_INDEX_FILE`) has two traps. Seed it first
+  (`GIT_INDEX_FILE=<your scratch>/idx git read-tree HEAD`): an unseeded temporary index is empty, and the
+  commit made from it deletes every file you did not add. Afterwards the shared index still holds the old
+  content of your paths, so the next plain `git commit` by anyone undoes your change: run
+  `git reset -q -- <your paths>`. In PowerShell `$env:GIT_INDEX_FILE` outlives the command, so remove it
+  right after (`Remove-Item Env:GIT_INDEX_FILE`). The new-file refusal, the deleting commit and the undo
+  were measured 2026-12-17 on Git for Windows 2.55.0 in a throwaway repository.
+- `git add -A`: stages every session's edits.
+- `git commit --amend`: rewrites whatever commit is at HEAD, which may be another role's.
+- `git pull --autostash`: stashes other sessions' uncommitted files and may not give them back cleanly.
+- `git apply --3way`: stages its files into the shared index.
+- A commit-message file at a shared temporary path is overwritten by another session's: keep it in
+  your own scratch space.
+- `git log -1` shows the newest commit, not yours. Find your own commit by path
+  (`git log -1 -- <your file>`), and find new commits by time (`git log --since`), because
+  `HEAD..origin/main` is empty for everyone in a shared tree.
+- Before editing a shared file, `git diff HEAD -- <file>` must be empty. Otherwise somebody else's edit
+  is in progress there.
+
 
 ⇒ The two artefact rules that belong with this - *the most dangerous artefact is the one with
 no owner* and *two rule-sets can both be correct and still leave a hole* - are in

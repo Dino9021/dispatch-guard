@@ -365,6 +365,25 @@ a line with no parsable timestamp, or one older than the moment the alarm was ar
 IGNORED and the resume runs. That is deliberate: redoing work wastes a window, refusing to
 run loses it, so anything ambiguous runs.
 
+⛔ **WHEN THE OWNER SAYS STOP, LAND WHAT IS IN FLIGHT, START NOTHING, THEN HAND OVER** (owner,
+2026-12-17: 「當擁有者說『大家停下來』時：要求每個 Session 等手邊的任務或子代理做完才停，不中途打斷，也不開新的
+工作」). This applies to 大家停下來, "everyone stop", "stop and write a handoff" or the same in any words, whether
+the owner says it to you or a coordinator relays the owner's words.
+- **Wait for what is already started, and interrupt none of it.** That means a sub-agent already dispatched
+  (wait for its result; a harness-backgrounded one counts until its "finished" notice, and refusal 2's
+  self-wake applies while you wait), a command already running (a build, a test, a Codex run), and the
+  change you are part-way through. Bring that change to a consistent state, committed and pushed where that
+  is the project's practice. Do not stop a running agent, do not kill a command, and leave no file half-written.
+- **Start nothing new.** No new sub-agent, no new task, no command beyond what landing the current
+  work needs. Unlike PACE, the remaining prompts of a wave are NOT in flight here: they go into the
+  handoff's Next step.
+- **Then write `HANDOFF.md`** in your own task folder (the seven sections above). Tell the owner in one line
+  that you have stopped and where the handoff is, and end the turn.
+- **If what is in flight will take long, say so at once**: one line naming it and roughly how long it
+  will take. Keep waiting. Only the owner saying "stop now" (立刻停) overrides the wait.
+- With several sessions, `dispatch-guard:cowork` "When the owner says everyone stop" adds who relays the order
+  and how each session reports that it has stopped.
+
 ⭐ Since 0.58.0 the gate arms the resume ITSELF when your turn
 ends (or on your next prompt) at PACE/STOP, for the HANDOFF.md this session wrote — a line on
 the screen says so. Check with `resume.py --status`; if it says none is armed, run

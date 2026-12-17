@@ -770,8 +770,8 @@ claude plugin install dispatch-guard@dispatch-guard --config announce_unattended
 ## 第三個 skill：`cowork`（0.63.0）
 
 ⭐ **幾個 session、一個主人 —— 一棵工作樹，或兩台機器。** 十三條規則，每一條都是幾個 session 共用
-同一個 repository 幾週之後付過代價學到的：先認領再產出、先報到、以角色為準（名字和 ref 都會變）、等同伴前先設喚醒、一份只能追加的共用紀錄、問主人的
-問題經單一窗口、問的時候不用代名詞、宣告東西不見之前先用內容搜、講清楚「沒答案」是哪一種……
+同一個 repository 幾週之後付過代價學到的：先認領再產出、先報到、以角色為準（名字和 ref 都會變）、等同伴前先設喚醒、一份只能追加的共用紀錄、由一位代表
+跟主人對話、問的時候不用代名詞、宣告東西不見之前先用內容搜、講清楚「沒答案」是哪一種……
 還有一張 49 列的**失效形狀目錄**，讓下一個 session 叫得出形狀的名字。
 
 ⭐ **什麼時候該載入它：看到 cowork、teamwork、cooperate、collaborate、分工合作 這幾個字就載入（0.69.2）——
@@ -808,7 +808,7 @@ flowchart TD
   authorFile --> verifyWrite["第 10 條：位元組比對加結構檢查<br/>第 8、9 條：宣稱先執行過、空結果要有對照<br/>第 11、12 條：說缺席前先用內容搜、說清楚是哪種沒答案"]
   verifyWrite --> landResult["第 7 條：結果放進共用產物才算完成"]
   landResult --> askOwner{"要問擁有者？"}
-  askOwner -->|"是"| funnel["第 4–6 條：先搜紀錄裡有沒有答案<br/>再經單一窗口問、寫進問題登記、不用代名詞"]
+  askOwner -->|"是"| funnel["第 4–6 條：先搜紀錄裡有沒有答案<br/>再經代表問、寫進問題登記、不用代名詞"]
   funnel --> waitPeer
   askOwner -->|"否"| waitPeer{"在等同伴？"}
   waitPeer -->|"是"| armWake["第 13 條：先設喚醒<br/>同機用 notify_when_idle，跨機用 watch-folder.ps1<br/>貼一行 WAITING，醒來沒事就不寫"]
@@ -2718,8 +2718,8 @@ this switch silenced both).
 
 ⭐ **Several sessions, one owner — one working tree, or two machines.** Thirteen rules, each
 paid for by sessions that shared one repository for weeks: claim before you produce, check in first and identify by ROLE (names and refs
-change), arm a wake-up before waiting on a peer, one append-only shared record, funnel questions to the owner
-through one session, never a pronoun when you ask, search by content before declaring anything
+change), arm a wake-up before waiting on a peer, one append-only shared record, one representative talks
+to the owner, never a pronoun when you ask, search by content before declaring anything
 missing, say which kind of "no answer" you have … and a 49-row **catalogue of failure shapes**,
 so the next session can name the shape instead of rediscovering it.
 
@@ -2767,7 +2767,7 @@ flowchart TD
   authorFile --> verifyWrite["Rule 10: byte check plus a structural check<br/>rules 8, 9: execute the claim, control every empty result<br/>rules 11, 12: search by content before calling anything missing, name the kind of no-answer"]
   verifyWrite --> landResult["Rule 7: land the result in the shared artefact, or it is not finished"]
   landResult --> askOwner{"A question for the owner?"}
-  askOwner -->|"yes"| funnel["Rules 4–6: search the record for the answer first<br/>then ask through one funnel, into the register, no pronouns"]
+  askOwner -->|"yes"| funnel["Rules 4–6: search the record for the answer first<br/>then ask through the representative, into the register, no pronouns"]
   funnel --> waitPeer
   askOwner -->|"no"| waitPeer{"Waiting on a peer?"}
   waitPeer -->|"yes"| armWake["Rule 13: arm a wake-up first<br/>notify_when_idle on one machine, watch-folder.ps1 across machines<br/>post one WAITING line, a wake with nothing new writes nothing"]

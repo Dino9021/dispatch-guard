@@ -49,9 +49,13 @@ If you read nothing else, these are the ones whose absence caused real damage.
    most useful thing in the file. ⭐ **Enforced:** a file whose first heading says
    `append-only` (or that carries `<!-- append-only -->` on a line of its own) may only grow -
    see *What the hook enforces* below.
-4. **Funnel questions to the owner through one session, and back the funnel with a file.**
-   The funnel stops the owner answering the same thing three times. The file stops every
-   pending question dying with that session.
+4. **One representative talks to the owner, and a file backs it.** When several agents work on one
+   project, the owner must not have to talk to each of them. Unless the owner has said there is to be
+   no representative, the sessions elect one among themselves, or ask the owner to open a role whose
+   job is integration, to hold the conversation with the owner. The others send it their questions,
+   the results the owner must see, and anything they need the owner to decide; it relays the owner's
+   orders to them word for word (owner, 2026-12-17). The funnel stops the owner answering the same
+   thing three times. The file (one pending list) stops every pending question dying with that session.
 5. **Never use a pronoun when asking the owner.** "Those five", "the broken one", "the old
    script" - replace each with its full name. If you cannot write the name, you have not
    finished investigating and the question is not ready.
@@ -127,6 +131,52 @@ record.** If the same mistake has been written down three times and still happen
 writing it down and make something refuse to continue. Every rule in this file was broken at
 least once by the people writing it, in the hour they were writing it. Two of them are gates
 now.
+
+---
+
+## The standing setup of one project with several sessions
+
+Three projects that run several sessions on one machine for weeks arrived at the same setup on their own
+(surveyed 2026-12-17, each answer citing its project's own files). Start a new project from it.
+
+- **A role table the owner approves**: each role, the paths ONLY it writes, and what it does NOT do. With
+  ownership by path, two sessions rarely race for one item, and claiming (rule 1) is left for what the
+  table does not cover. When a file's owner is unclear, the representative decides and records it in the
+  table.
+- **One representative** (rule 4). A message that belongs to another role and reaches you is not yours
+  to answer: say so, and forward it to the representative or the owning role. Exceptions the owner made
+  (for example, "talk to me directly about X") are written in the role table.
+- **One check-in file per role** (rule 2). Only the holder of the role writes it, and it points at that
+  role's current handoff.
+- **A shared file has one writer.** A shared index, the pending list or the project instructions is written
+  either by one role alone, the others sending it the exact edit, or by appending only (rule 3).
+  Measured: two roles editing one board at once lost each other's lines in a commit.
+- **One pending list for the whole project.** Every role appends to it, and each line names the role
+  that acts next.
+- **Reporting is two steps, in this order**: land the result (committed and pushed), then send a message
+  carrying the commit. A file or a push wakes nobody; a message alone leaves nothing to check.
+- **Shared hardware has one role, booked by file.** A shared device, or a signed-in browser
+  (`dispatch-guard:browser`), is driven by one role. When several projects share it, book it with an
+  atomic lock file rather than by asking: a lock works while the other side is asleep.
+- **One shared working tree means one shared git index.** Stage and commit your own paths only
+  (`git commit -F <msg> -- <paths>`; a new file is `git add`ed first). Never use `git add -A`, `--amend`, `pull --autostash` or
+  `git apply --3way` there. Keep the commit-message file in your own scratch space. Find your own commit
+  by path (`git log -1 -- <your file>`), never by "the last commit". Each of these took another session's
+  work into somebody's commit, or overwrote it (`ownership-and-production.md` Part 1).
+- **Never keep a project's own copy of a rule this plugin owns.** Two projects each wrote their own
+  stop-and-handoff procedure, next to the plugin's, and dropped it after two days of the two coexisting.
+
+### When the owner says everyone stop
+
+What each session does is in `dispatch-guard:dispatch-protocol`, "HANDOFF.md after a STOP": finish what is
+already in flight without interrupting it, start nothing new, then write `HANDOFF.md` in its own task folder
+(owner, 2026-12-17). With several sessions, add these steps:
+- The representative relays the owner's order to every role word for word.
+- Each session, once stopped, rewrites its check-in to say STOPPED and where its handoff is, and replies
+  to the representative "stopped", with that path and its last commit.
+- The representative tells the owner when every role has stopped, and names any role that is still
+  finishing (what it is waiting for, roughly how long).
+- A fresh session takes a role back with `dispatch-guard:takeover` (「請接手 <role>」).
 
 ---
 

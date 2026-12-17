@@ -33,6 +33,25 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.93.3
+
+- **擁有者說「大家停下來」時怎麼停**（擁有者 2026-12-17：「當擁有者說『大家停下來』時：要求每個 Session 等手邊的任務或子代理
+  做完才停，不中途打斷，也不開新的工作」）。`dispatch-protocol`「HANDOFF.md after a STOP」新增一段：已經開始的（派出去的
+  子代理、在跑的指令、做到一半的修改）等它做完、不打斷；不開新的（一波派工裡還沒派出的提示詞寫進交接的下一步）；然後寫
+  HANDOFF.md、用一行告訴擁有者、結束這一輪。要很久的事先說一聲再繼續等，只有擁有者說「立刻停」才不等。
+  `unattended-work` §15 加一句指過去。只改文字，沒有改程式。
+- **cowork：一位代表、一套基本配置、「大家停下來」**（擁有者 2026-12-17：調查三個多 session 專案的運作方式，把共同的規範
+  加進 `cowork`；代表規則見下）。調查了三個多 session 專案的做法
+  （回答在 `Memory/tasks/20261217-110746-cowork-unified-rules/evidence/01-replies/`）。
+  - 第 4 條改成「由一位代表跟主人對話」：除非主人說不要代表，否則推舉一位代表或請主人開整合角色，不讓主人逐一跟每位代理
+    說話（擁有者原話記在 `owner-and-reporting.md` 1.1）。
+  - 新段落「一個專案、多個 session 的基本配置」：角色表（專屬路徑、不做什麼）、收到別人的訊息就轉交、每角色一個報到檔、
+    共用檔案一個寫入者、一份待辦清單、先落地再傳帶 commit 的訊息、共用硬體一個角色加鎖檔預約、共用工作目錄的 git 陷阱
+    （細節在 `ownership-and-production.md` Part 1）、專案不要複製外掛的規則。
+  - 新段落「主人說『大家停下來』時」：每個 session 的做法指向 `dispatch-protocol`，多 session 時再加：代表轉達、停好後報到檔
+    寫「已停」與交接位置並回覆代表、代表在全部停好時告訴主人、新 session 用 `takeover` 接手。
+  - README 的 cowork 摘要同步改。
+
 ## 0.93.2
 
 - **claude-mem 的門檻問題改在你第一次開口時問，問題直接顯示在螢幕上**（ADR `Memory/tasks/20261216-020000-claude-mem-threshold-notice/`
@@ -4173,6 +4192,29 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.93.3
+
+- **How to stop when the owner says "everyone stop"** (owner 2026-12-17: 「當擁有者說『大家停下來』時：要求每個 Session
+  等手邊的任務或子代理做完才停，不中途打斷，也不開新的工作」). New paragraph in `dispatch-protocol`, "HANDOFF.md after a
+  STOP": land what is already started (a dispatched sub-agent, a running command, a part-way change) without
+  interrupting it; start nothing new (a wave's remaining prompts go into the handoff's Next step); then write
+  HANDOFF.md, tell the owner in one line, end the turn. Something long in flight is announced and still waited for;
+  only the owner's "stop now" overrides. `unattended-work` section 15 points there. Text only, no code change.
+- **cowork: one representative, a standing setup, "everyone stop"** (owner 2026-12-17: survey how three multi-session
+  projects work and put the common rules into `cowork`; and the representative rule below). Answers in
+  `Memory/tasks/20261217-110746-cowork-unified-rules/evidence/01-replies/`.
+  - Rule 4 is now "one representative talks to the owner": unless the owner says otherwise, the sessions elect one
+    or ask the owner for an integration role, so the owner does not talk to each agent (owner's words in
+    `owner-and-reporting.md` 1.1).
+  - New section "The standing setup of one project with several sessions": role table (owned paths, what a role
+    does NOT do), forward a message meant for another role, one check-in per role, one writer per shared file, one
+    pending list, land then message with the commit, one role per shared device booked by lock file, shared-index
+    git hazards (detail in `ownership-and-production.md` Part 1), no project copy of a plugin rule.
+  - New section "When the owner says everyone stop": per-session steps point to `dispatch-protocol`; with several
+    sessions the representative relays, each stopped session marks its check-in STOPPED with its handoff and tells
+    the representative, who tells the owner when all have stopped; `takeover` brings a role back.
+  - README's cowork summary updated.
 
 ## 0.93.2
 

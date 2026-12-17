@@ -25,6 +25,16 @@ outright that they could not tell them apart.
 shared record as usual, and when the owner speaks in your window you answer directly. What is
 being funnelled is going to knock on their door, not their own knock on yours.
 
+⭐ **The funnel is a representative, and the owner chose it that way** (owner, 2026-12-17: 「同一個專案如果有多位
+代理協同工作時，除非擁有者有指示不要有代表，否則要推舉出一位代表或是請擁有者開一個專門負責整合作業的角色來負責與擁有者對話，
+不要讓擁有者對每一位代理各自說話」). Unless the owner says there is to be no representative, the sessions elect
+one, or ask the owner to open an integration role. It holds the conversation with the owner: it asks the
+batched questions, it tells the owner what they must see, and it relays the owner's orders to the others
+word for word. Three projects surveyed that day each already had exactly one such window, and each had
+been chosen by the owner. What the representative relays is still second hand (1.4): it never counts as an
+approval that has to come from the owner directly, and its own inferences are labelled as its own, never
+as the owner's.
+
 ### 1.2 The funnel creates a single point of failure - so back it with a file
 
 **Do:** every pending question is written into a shared register **as well as** being sent to
