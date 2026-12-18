@@ -33,6 +33,19 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.93.6
+
+- **「一次加入所有檔案」的規則不再誤擋 heredoc 內文**（擁有者 2026-12-19：「修掉 add-all 誤擋 heredoc 的問題」）。
+  用 heredoc 寫提交說明時，內文只要有一行提到那個旗標就被擋。現在先去掉 heredoc 內文再檢查；但內文本身交給 shell
+  執行時（`bash <<EOF`、`… | sh`）照樣檢查。Windows 審查時補上：`bash.exe`、`sh.exe`、完整路徑，以及從標準輸入讀指令的
+  `pwsh`、`powershell`、`cmd` 也算 shell（原本這些寫法會被當成資料放行）。這一項原本寫在 0.93.5，但 0.93.5 已先發佈、
+  沒有包含它，所以改在 0.93.6 發佈。
+- **瀏覽器說明新增第 9 條：除非擁有者要操作，視窗一律縮到最小**（擁有者 2026-12-19：「除非需要使用者互動，否則都縮到最小」、
+  「以後 playwright 也都這樣用」）。實測同一段 22 段的 Gemini 工作：視窗正常 +770 個 WindowServer 連接埠，縮到最小 -2。說明附上
+  縮小的程式寫法；Playwright 測試用無視窗模式。只改文件。原本也寫在 0.93.5，同樣改在 0.93.6 發佈。
+- **瀏覽器工具新增 `minimize` 與 `restore` 指令**（擁有者 2026-12-19：「在瀏覽器工具加一個「縮小視窗」的指令」）：
+  `minimize <埠號> --role <角色>` 縮小你持有的瀏覽器的每個視窗；`restore` 在擁有者要登入時還原（M 瀏覽器回到最大化）。只有持有者能用。
+
 ## 0.93.5
 
 - **WindowServer 到 20 萬時不再擋瀏覽器指令**（擁有者 2026-12-19：「如果 windowserver 問題的主因不是瀏覽器、playwright,
@@ -4223,6 +4236,21 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.93.6
+
+- **The add-all guard no longer refuses a heredoc body** (owner 2026-12-19: 「修掉 add-all 誤擋 heredoc 的問題」). A
+  commit message written through a heredoc was refused when one of its lines mentioned the flag. Heredoc bodies are
+  now dropped before the check, except when the body is fed to a shell (`bash <<EOF`, `… | sh`), where it is commands.
+  Added in the Windows review: `bash.exe`, `sh.exe`, a full path, and `pwsh`, `powershell` and `cmd` reading commands
+  from stdin count as shells too (they had slipped through as data). This entry was first written under 0.93.5, which
+  was published without it, so it ships in 0.93.6.
+- **Browser skill rule 9: keep every window minimized unless the owner has to use it** (owner 2026-12-19: 「除非需要使用者互動，
+  否則都縮到最小」, 「以後 playwright 也都這樣用」). Measured on one 22-part Gemini step: window normal +770 WindowServer ports,
+  minimized -2. The rule carries the CDP snippet; Playwright test runs stay headless. Documentation only. Also first written under 0.93.5; it ships in 0.93.6.
+- **Browser tool: `minimize` and `restore` commands** (owner 2026-12-19: 「在瀏覽器工具加一個「縮小視窗」的指令」).
+  `minimize <port> --role <role>` minimizes every window of a browser you hold; `restore` brings it back for a sign-in
+  (an M browser maximized again; Chrome refuses minimized -> maximized without the normal step). Holder only.
 
 ## 0.93.5
 

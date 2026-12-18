@@ -8,6 +8,7 @@
 //   node browser.cjs run     <port> --role <role> <script> [args...]
 //   node browser.cjs release <port> --role <role>
 //   node browser.cjs close   <port> --role <role>          (A only - an M browser stays open)
+//   node browser.cjs minimize <port> --role <role>         (every window of it; restore <port> --role <role> undoes it)
 //   node browser.cjs list | doctor | unlock
 //
 // ⛔ This tool never kills a process, never deletes a file or folder, and never closes an M browser (ADR O8, D9; 0.84.5
@@ -788,6 +789,32 @@ async function cmdClose(port, a) {
   return closeA(e, role);
 }
 
+// 0.93.5: minimize every window of a browser you hold, or restore it while the owner must act (a sign-in, a human
+// check). Owner 2026-12-19: 「除非需要使用者互動，否則都縮到最小」, 「在瀏覽器工具加一個「縮小視窗」的指令」. A visible window
+// costs WindowServer ports on macOS, a minimized one almost none (another project's session: +770 vs -2 on one Gemini step), and the
+// page keeps working (visibilityState stays visible). Through the browser's own DevTools connection; nothing is
+// activated or brought to the front by minimizing (rule 8).
+async function cmdWindow(port, a, minimize) {
+  const role = needRole(a);
+  const e = await liveEntry(port, role);
+  if (e.role !== role) refuse('claim number ' + e.port + ' first.');
+  const ids = new Set();
+  for (const t of await pages(e.port)) {
+    const r = await cdp(e.ws, 'Browser.getWindowForTarget', { targetId: t.id });
+    if (r.result) ids.add(r.result.windowId);
+  }
+  if (!ids.size) refuse(e.kind + e.port + ' has no window with a page in it.');
+  // Chrome will not go from minimized straight to maximized: normal first, then an M browser is maximized again.
+  const steps = minimize ? ['minimized'] : (e.kind === 'M' ? ['normal', 'maximized'] : ['normal']);
+  for (const windowId of ids) {
+    for (const windowState of steps) {
+      const r = await cdp(e.ws, 'Browser.setWindowBounds', { windowId, bounds: { windowState } });
+      if (r.error) refuse('Chrome refused ' + windowState + ' for window ' + windowId + ': ' + r.error.message);
+    }
+  }
+  console.log((minimize ? 'minimized ' : 'restored ') + ids.size + ' window(s) of ' + e.kind + e.port + '.');
+}
+
 function nodeRoot() {
   if (process.env.DG_BROWSER_NODE_ROOT) return process.env.DG_BROWSER_NODE_ROOT;
   const r = WIN ? spawnSync('npm root -g', { encoding: 'utf8', windowsHide: true, shell: true })
@@ -886,6 +913,8 @@ async function main(argv) {
     case 'run': return cmdRun(port, a);
     case 'release': return cmdRelease(port, a);
     case 'close': return cmdClose(port, a);
+    case 'minimize': return cmdWindow(port, a, true);
+    case 'restore': return cmdWindow(port, a, false);
     case 'list': return cmdList();
     case 'doctor': return cmdDoctor();
     case 'unlock': return cmdUnlock();

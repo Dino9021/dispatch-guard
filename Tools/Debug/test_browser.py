@@ -346,6 +346,19 @@ def main():
             assert r.returncode == 0 and "claimed M9380" in r.stdout, (r.stdout, r.stderr)
             ok("test_release_m_labels_idle_not_closed (+ M number named, not picked; close of M refused)")
 
+            # --- 0.93.5: minimize / restore every window of a browser you hold (owner 2026-12-19)
+            refused(tool("minimize", 9380, "--role", "G1"), "held by G2")
+            r = tool("minimize", 9380, "--role", "G2")
+            assert r.returncode == 0 and "minimized 1 window(s) of M9380" in r.stdout, (r.stdout, r.stderr)
+            assert page_alive(9380)
+            # Headless Chrome takes "minimized" but keeps REPORTING maximized (measured 2026-12-19), so the state is not
+            # read back here; it is enforced the other way: a minimized window refuses "maximized" ("restore it to
+            # normal state first"), so a restore without the normal step is refused and fails this check.
+            r = tool("restore", 9380, "--role", "G2")
+            assert r.returncode == 0 and "restored 1 window(s) of M9380" in r.stdout, (r.stdout, r.stderr)
+            assert tool("minimize", 9380, "--role", "G2").returncode == 0
+            ok("test_minimize_and_restore_windows (holder only; restore puts an M browser back to maximized)")
+
             # --- 0.90.0: one role, one M browser - its other sites are tabs (owner 2026-12-12, option A)
             r = tool("open", "--kind", "M", "--role", "G2", "--port", 9381, "--note", "other-site")
             refused(r, "already holds M9380")

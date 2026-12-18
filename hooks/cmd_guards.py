@@ -339,8 +339,47 @@ def g_commit_branch(payload, ctx, segs):
               "on `%s`. Another session moved it. Nothing was committed." % (recorded, actual))
 
 
+# ⚠ WIN review of 0.93.5: on Windows the same shells arrive as `bash.exe`, `sh.exe` or a full path, and
+# PowerShell and cmd read commands from stdin too (`pwsh -Command - <<EOF`) - each slipped through as data.
+_SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd"))
+
+
+_FIRST_WORD = re.compile(r"""\s*(?:"([^"]*)"|'([^']*)'|(\S+))""")
+
+
+def _first_word(text):
+    """The command word of a segment, a quoted one whole (`"C:/Program Files/Git/bin/bash.exe"`)."""
+    m = _FIRST_WORD.match(text or "")
+    return (m.group(1) or m.group(2) or m.group(3) or "") if m else ""
+
+
+def _shell_name(word):
+    """`C:/Program Files/Git/bin/bash.exe` -> `bash`: base name, lower case, without `.exe`."""
+    name = os.path.basename(word.strip("\"'").replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _heredoc_runs_shell(command):
+    """True when a heredoc BODY in `command` is itself run as shell code (`bash <<EOF`, `… | sh`)."""
+    for line in (command or "").splitlines():
+        if not _HEREDOC.search(line):
+            continue
+        for seg in segments(line):
+            word = _first_word(bare(seg))
+            if word and _shell_name(word) in _SHELLS:
+                return True
+    return False
+
+
 def g_add_all(payload, ctx, segs):
-    """`git add -A` / `git add .` / `git add --all` in a tree somebody else may be editing."""
+    """`git add -A` / `git add .` / `git add --all` in a tree somebody else may be editing.
+
+    ⭐ 0.93.5 (owner 2026-12-19: 「修掉 add-all 誤擋 heredoc 的問題」): a heredoc BODY is data - a commit message
+    that merely mentions the flag was refused. Bodies are dropped first, unless the heredoc is fed to a
+    shell (`bash <<EOF`), where the body IS commands and is still checked."""
+    cmd = command_of(payload)
+    if cmd and _HEREDOC.search(cmd) and not _heredoc_runs_shell(cmd):
+        segs = [bare(s) for s in segments(_strip_heredocs(cmd))]
     for s in segs:
         m = _ADD.match(s)
         if m and _ADD_ALL.search(m.group("rest")):

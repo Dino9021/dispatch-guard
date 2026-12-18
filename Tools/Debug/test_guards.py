@@ -242,7 +242,18 @@ def case_add_all(gate, sdir, root):
     # ...and a named path must NOT be refused. `./x.py` starts with a dot and is not `.`.
     for cmd in ("git add hooks/cmd_guards.py", "git add ./one.py", "git add -p"):
         assert decision(run_gate(gate, bash(root, cmd))) is None, cmd
-    print("ok - git add -A refused, named paths allowed, mutation-checked")
+    # ⭐ 0.93.5: a heredoc BODY is data - a commit message that mentions the flag is not refused ...
+    msg = "cat > m.txt <<'EOF'\nfix: the\ngit add -A guard\nEOF\ngit add hooks/x.py && git commit -F m.txt"
+    assert decision(run_gate(gate, bash(root, msg))) is None, "a heredoc body was refused as a command"
+    # ... but the command line around it still is, and a body fed to a shell is commands.
+    assert decision(run_gate(gate, bash(root, "cat > m.txt <<'EOF'\nx\nEOF\ngit add -A"))) == "deny"
+    # WIN review: the Windows spellings of a shell, and PowerShell reading its commands from stdin.
+    for sh in ("bash <<'EOF'\ngit add -A\nEOF", "cat <<EOF | sh\ngit add .\nEOF",
+               "bash.exe <<'EOF'\ngit add -A\nEOF", "sh.exe <<'EOF'\ngit add -A\nEOF",
+               "pwsh -NoProfile -Command - <<'EOF'\ngit add -A\nEOF",
+               "\"C:/Program Files/Git/bin/bash.exe\" <<'EOF'\ngit add -A\nEOF"):
+        assert decision(run_gate(gate, bash(root, sh))) == "deny", "a shell-fed body escaped: %r" % sh
+    print("ok - git add -A refused, named paths and heredoc bodies allowed, mutation-checked")
 
 
 def case_commit_m(gate, sdir, root):

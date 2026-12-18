@@ -38,6 +38,13 @@ Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json
    second account that cannot sign in beside the first, add `--second "<why>"` (logged to `browsers/second-m.log`).
 7. **An A browser needs `--scratch <your scratch folder>`.** That is rule 8 of your prompt, or the SessionStart note. Its profile is created there fresh. After `release` prints `profile ready for cleanup: <path>`, delete that path with `scratch_clean.py`. If it prints `STILL IN USE`, do not clean it.
 8. **Never bring a browser window or tab to the front** (owner 2026-12-04: a window that jumps forward interrupts what they are typing). No `page.bringToFront()`, no CDP `Target.activateTarget` / `Page.bringToFront`, no `open -a` or `osascript ... activate` on Chrome. Work in the background; the owner switches to the window when they want it. Opening an M browser may come forward on macOS; the owner accepted that (it is when they sign in).
+9. **Keep every browser window minimized unless the owner has to use it** (owner 2026-12-19: 「除非需要使用者互動，否則都縮到最小」, 「以後 playwright 也都這樣用」). A visible window costs WindowServer mach ports on macOS; a minimized one almost none - measured 2026-12-19 by another project's session on one 22-part Gemini step, same account and work: window normal +770 ports, minimized -2, answers identical. Minimizing does not bring anything forward, and the page still reports `visibilityState: visible`, so it keeps working. After `open` or `claim`: `$B minimize <port> --role <you>` (every window of that browser). Inside a `run` script that opens a new window:
+   ```js
+   const s = await page.context().newCDPSession(page);
+   const { windowId } = await s.send('Browser.getWindowForTarget');
+   await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+   ```
+   Restore it (`$B restore <port> --role <you>`) only while the owner must act - a sign-in, a human check - and minimize it again after. Playwright test runs: headless (Playwright's default); a run that must be headed minimizes its windows the same way.
 
 ## Commands
 
@@ -52,6 +59,8 @@ $B label 9401 --role G1 [--url-part example.com]             # take idle tabs (o
 $B run 9401 --role G1 my-script.cjs [args]                   # drive it (below)
 $B release 9401 --role G1
 $B close 9455 --role G1                                      # A only
+$B minimize 9401 --role G1                                   # every window of it (rule 9)
+$B restore 9401 --role G1                                    # only while the owner must act; may come forward
 $B doctor                                                    # Node, Chrome, playwright-core, ports, warnings
 $B unlock                                                    # only when a refusal tells you to
 ```

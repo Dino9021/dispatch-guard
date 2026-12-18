@@ -36,6 +36,13 @@
    才加 `--second "<原因>"`（記在 `browsers/second-m.log`）。
 7. **A 瀏覽器需要 `--scratch <你的暫存資料夾>`**，也就是你的 prompt 第 8 條或 SessionStart 提示給的路徑。profile 會在那裡全新建立。`release` 印出 `profile ready for cleanup: <路徑>` 之後，用 `scratch_clean.py` 刪那個路徑；如果印的是 `STILL IN USE`，就不要清。
 8. **絕不把瀏覽器視窗或分頁拉到前景**（擁有者 2026-12-04：視窗跳到前面會打斷正在輸入的文字）。不用 `page.bringToFront()`、不用 CDP 的 `Target.activateTarget`／`Page.bringToFront`、不對 Chrome 下 `open -a` 或 `osascript ... activate`。在背景操作；擁有者要看時自己會切過去。在 macOS 上開啟 M 瀏覽器時可能會跳到前面，擁有者接受這點（那正是他要登入的時候）。
+9. **除非擁有者要操作，瀏覽器視窗一律縮到最小**（擁有者 2026-12-19：「除非需要使用者互動，否則都縮到最小」、「以後 playwright 也都這樣用」）。在 macOS 上，看得見的視窗會消耗 WindowServer 的連接埠，縮到最小幾乎不耗——2026-12-19 另一個專案的工作階段實測同一個帳號、同樣 22 段的 Gemini 工作：視窗正常 +770，縮到最小 -2，答案一樣完整。縮小不會把任何東西拉到前景，網頁仍回報 `visibilityState: visible`，照常運作。`open` 或 `claim` 之後：`$B minimize <埠號> --role <你的角色>`（縮小那個瀏覽器的每個視窗）。`run` 腳本裡另開新視窗時：
+   ```js
+   const s = await page.context().newCDPSession(page);
+   const { windowId } = await s.send('Browser.getWindowForTarget');
+   await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+   ```
+   只有擁有者必須操作時（登入、人機驗證）才還原（`$B restore <埠號> --role <你的角色>`），做完再縮回去。Playwright 測試：用無視窗模式（Playwright 的預設）；一定要有視窗的，同樣縮到最小。
 
 ## 指令
 
@@ -50,6 +57,8 @@ $B label 9401 --role G1 [--url-part example.com]             # 把閒置分頁�
 $B run 9401 --role G1 my-script.cjs [參數]                   # 操作它（見下）
 $B release 9401 --role G1
 $B close 9455 --role G1                                      # 只限 A
+$B minimize 9401 --role G1                                   # 縮小它的每個視窗（第 9 條）
+$B restore 9401 --role G1                                    # 只在擁有者要操作時；視窗可能跳到前面
 $B doctor                                                    # Node、Chrome、playwright-core、port、警告
 $B unlock                                                    # 只有拒絕訊息叫你跑時才跑
 ```
