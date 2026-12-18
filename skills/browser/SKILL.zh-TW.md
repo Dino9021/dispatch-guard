@@ -100,6 +100,7 @@ const { chromium } = require('playwright-core');
 - **hung（卡住）。** 沒回應或關不掉的瀏覽器，在 `list` 裡標成 `hung`。工具什麼都不會強制結束。卡住的 A 瀏覽器會留到它的 Chrome 自己結束；卡住的 M 瀏覽器由擁有者去關。
 - **macOS：關掉視窗不會結束 Chrome。** 它會在背景繼續執行、沒有視窗，`list` 會顯示那個 M 編號 `open`、`tabs 0`。擁有者要先讓那個視窗在最前面，再按 ⌘Q 才會結束；之後 `list` 才顯示 `closed`。
 - **被拒絕代表規則在運作。** 讀拒絕訊息：它會說是誰持有、缺了哪個參數，或該跑哪個指令。
+- **macOS：系統視窗程式 WindowServer 的連接埠（mach port）是有限的，用掉的要登出才會還回來。** 用完時 macOS 會把整個使用者強制登出，所有程式和工作階段都會被關掉。在沒有其他工作的背景下實測：每開一個瀏覽器約加 4 個，每個測試約 1.5 個，任何載入 AppKit、PDFKit 或 Quartz 的命令列工具每跑一次約 1 個；重複使用已開的瀏覽器和分頁量不到增加。所以整個 run 重複用同一個瀏覽器，不要每個測試或每個 worker 開一個。dispatch-guard 會看這個數字（0.93.4，`guard_windowserver_ports`）：15 萬起提醒所有工作階段，20 萬起要所有工作階段照「全部停下」的做法收工，並拒絕會開瀏覽器的指令（`browser.cjs open`、Playwright 測試、headless Chrome）。`claim`、`run`、`release` 永遠不擋。被要求停下時：跑到一半的做完、不開新的，並告訴擁有者需要登出一次。
 
 ## 在背景分頁操作（ClassExam 的 CE-1 實測，2026-12-12）
 

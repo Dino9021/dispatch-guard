@@ -59,6 +59,9 @@ def load_gate(sdir):
     # ⚠ Otherwise main() forks `usage.py --fetch-now` on the first payload, because an empty
     # state directory is always "due". That would spend an API call from a test.
     dispatch_gate.keep_clock_running = lambda _sdir: False
+    # ⚠ 0.93.4: no case measures the REAL WindowServer - its count would leak into every notice.
+    # case_windowserver_ports sets the platform and a fake runner for itself.
+    dispatch_gate.cmd_guards.WS_PLATFORM = "not-measured"
     return dispatch_gate
 
 
@@ -2157,6 +2160,280 @@ def case_wind_down_on_every_tool(gate, sdir, root):
     print("ok - a Read at STOP now says something, once per level, per agent")
 
 
+def case_windowserver_ports(gate, sdir, root):
+    """⭐ 0.93.4, ADR Memory/tasks/20261218-221500-windowserver-port-gate: WindowServer's mach ports.
+
+    Every tool hears the notice (not only shell tools - review-2 R2-1), once per session + agent +
+    pid + level; a prompt at the stop level hears it every time; browser commands are refused at
+    the stop level and nothing else is; every measurement failure allows and logs.
+    ⚠ The runner is FAKE: nothing here runs pgrep or top, and the real machine's count never leaks in.
+    """
+    cg = gate.cmd_guards
+    calls = []
+    state = {"ports": "1000", "pids": "4242\n", "rc": 0, "raise": None}
+
+    class _R(object):
+        def __init__(self, out, rc=0):
+            self.stdout, self.returncode = out, rc
+
+    def fake(argv):
+        calls.append(argv[0])
+        if argv[0] == "pgrep":
+            return _R(state["pids"])
+        if state["raise"]:
+            raise state["raise"]
+        return _R("Processes: 1 total\n\n#PORTS\n%s \n" % state["ports"], state["rc"])
+
+    saved = (cg.WS_PLATFORM, cg.WS_RUN, cg._pid_alive)
+    cg.WS_PLATFORM, cg.WS_RUN = "darwin", fake
+    cg._pid_alive = lambda pid: True
+    cache = os.path.join(sdir, cg.WS_CACHE)
+
+    def at(n, pids="4242\n"):
+        state.update(ports=str(n), pids=pids, rc=0, raise_=None)
+        state["raise"] = None
+        if os.path.exists(cache):
+            os.remove(cache)
+
+    def note(r):
+        return (hso(r).get("additionalContext") or "") if isinstance(r, dict) else ""
+
+    def screen(r):
+        return (r or {}).get("systemMessage") or "" if isinstance(r, dict) else ""
+
+    def tool_call(sid, tool, agent=None, **ti):
+        p = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": root, "session_id": sid,
+             "tool_input": ti or {"file_path": os.path.join(root, "x.md")}}
+        if agent:
+            p["agent_id"] = agent
+        return run_gate(gate, p)
+
+    try:
+        # --- the parser: integer, K/M, top's +/- mark; anything else is None
+        assert cg.ws_parse("#PORTS\n49169 \n") == 49169
+        assert cg.ws_parse("PID\n#PORTS\n305K+\n") == 305000
+        assert cg.ws_parse("#PORTS\n2M-\n") == 2000000
+        for bad in ("#PORTS\nabc\n", "", "49169\n", "#PORTS\n12 34\n"):
+            assert cg.ws_parse(bad) is None, bad
+
+        # --- boundaries, through the level function
+        for n, want in ((149999, None), (150000, "warn"), (199999, "warn"), (200000, "stop")):
+            at(n)
+            got = cg.ws_level(sdir, {})[0]
+            assert got == want, (n, got, want)
+
+        # --- silent below the warn threshold, for a Read
+        at(1000)
+        sid = "s-ws1"
+        stamp_session(gate, sdir, sid)
+        load_skills(gate, root, sid, "dispatch-guard:cowork")   # the first-write nag is not under test
+        assert "WindowServer" not in note(tool_call(sid, "Read")), "warned below the threshold"
+
+        # --- warn at 150 000: a Read hears it, once
+        at(150000)
+        r = tool_call(sid, "Read")
+        assert "WindowServer is at 150000" in note(r) and "Nothing is refused" in note(r), r
+        assert decision(r) is None, "the notice carried a permission decision: %r" % (r,)
+        assert "WindowServer at 150000" in screen(r), r
+        assert "WindowServer" not in note(tool_call(sid, "Read")), "warned twice at one level"
+
+        # --- stop at 200 000 is said separately, to an Edit
+        at(200000)
+        r = tool_call(sid, "Edit", file_path=os.path.join(root, "y.md"), old_string="a", new_string="b")
+        assert "owner's standing order to stop" in note(r) and "HANDOFF.md" in note(r), r
+        assert "work stops" in screen(r), r
+        assert decision(r) is None, r
+        assert "WindowServer" not in note(tool_call(sid, "Read")), "stop said twice"
+
+        # --- an Agent call hears it too; it never consumes the screen line
+        sid2 = "s-ws2"
+        stamp_session(gate, sdir, sid2)
+        load_skills(gate, root, sid2, "dispatch-guard:dispatch-protocol")
+        task = "20261218-230000-ws-case"
+        tdir = os.path.join(root, "Memory", "tasks", task)
+        os.makedirs(tdir, exist_ok=True)
+        time.sleep(1.1)                    # the plan must be provably newer than the stamp
+        write_text(os.path.join(tdir, "prompts.md"), "the plan\n")
+        ag = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "cwd": root, "session_id": sid2,
+              "tool_use_id": "toolu_ws1",
+              "tool_input": {"prompt": "Do a thing. Read Memory/tasks/%s/prompts.md." % task,
+                             "description": "d"}}
+        r = run_gate(gate, ag)
+        assert decision(r) != "deny", "the fixture dispatch was refused: %r" % (r,)
+        assert "owner's standing order to stop" in json.dumps(r), "an Agent call missed the notice: %r" % (r,)
+        run_gate(gate, dict(ag, hook_event_name="PostToolUse", tool_response={"content": "done"}))
+        r = tool_call(sid2, "Read")
+        assert "work stops" in screen(r), "the Agent call used up the screen line: %r" % (r,)
+
+        # --- a sub-agent does not use up its parent's notice, and gets the sub-agent text
+        sid3 = "s-ws3"
+        stamp_session(gate, sdir, sid3)
+        r = tool_call(sid3, "Read", agent="sub-1")
+        assert "report back to your dispatcher" in note(r) and "end the turn" not in note(r), r
+        assert not screen(r), "a sub-agent printed the screen line: %r" % (r,)
+        assert "end the turn" in note(tool_call(sid3, "Read")), "the sub-agent silenced its parent"
+
+        # --- a new WindowServer pid (a logout) re-arms the notice
+        at(200000, pids="5151\n")
+        assert "owner's standing order" in note(tool_call(sid3, "Read")), "a new pid did not re-arm"
+
+        # --- UserPromptSubmit at the stop level: every time
+        sid4 = "s-ws4"
+        stamp_session(gate, sdir, sid4)
+        up = {"hook_event_name": "UserPromptSubmit", "cwd": root, "session_id": sid4, "prompt": "go on"}
+        for _ in range(2):
+            r = run_gate(gate, up)
+            assert "owner's standing order" in json.dumps(r, ensure_ascii=False), (
+                "a prompt at the stop level was not told: %r" % (r,))
+        # ... and at the warn level only once, like any tool
+        at(150000)
+        sid5 = "s-ws5"
+        stamp_session(gate, sdir, sid5)
+        up5 = dict(up, session_id=sid5)
+        assert "WindowServer" in json.dumps(run_gate(gate, up5)), "warn not said at a prompt"
+        assert "WindowServer" not in json.dumps(run_gate(gate, up5)), "warn repeated at a prompt"
+
+        # --- the refusal: browser commands at the stop level; lookalikes and other tools pass
+        at(200000)
+        sid6 = "s-ws6"
+        stamp_session(gate, sdir, sid6)
+        load_skills(gate, root, sid6, "dispatch-guard:cowork")
+        app = os.path.join(root, "App")
+        os.makedirs(app, exist_ok=True)
+        write_text(os.path.join(app, "package.json"), json.dumps({"scripts": {
+            "test:e2e": "playwright test --project=chromium", "lint": "eslint ."}}))
+        write_text(os.path.join(root, "package.json"), json.dumps({"scripts": {
+            "test": "npx playwright test"}}))
+        refused = [
+            "npx playwright test",
+            "playwright test tests/a.spec.ts",
+            "npx --yes playwright test",
+            "pnpm exec playwright test",
+            "yarn playwright codegen https://example.com",
+            "bunx playwright screenshot https://example.com out.png",
+            "node node_modules/@playwright/test/cli.js test",
+            "./node_modules/.bin/playwright test",
+            "cd App && npm run test:e2e",
+            "cd App && pnpm test:e2e",
+            "npm test",
+            "node /x/skills/browser/tools/browser.cjs open --kind A --role G1",
+            "chrome-headless-shell --headless",
+            "timeout 600 npx playwright test",
+            "FOO=1 npx playwright test",
+        ]
+        allowed = [
+            "npx playwright install chromium",
+            "npx playwright show-report",
+            "cat test:e2e.log",
+            'grep "playwright test" notes.md',
+            "npm i -D @playwright/test",
+            "npm install",
+            "pkill -f chrome-headless-shell",
+            "pgrep -f playwright",
+            "node /x/browser.cjs label 9401 --role G1 --url-part open.ai",
+            "node /x/browser.cjs release 9401 --role G1",
+            "cd App && npm run lint",
+            "git log --grep playwright",
+            "cat <<'EOF' > n.md\nnpx playwright test\nEOF",
+            "python3 tools/figcrop.py page1.pdf",
+        ]
+        for c in refused:
+            r = run_gate(gate, bash(root, c, sid=sid6))
+            assert decision(r) == "deny", "not refused at the stop level: %r -> %r" % (c, r)
+            assert "do not retry it by another route" in reason(r), reason(r)
+        for c in allowed:
+            r = run_gate(gate, bash(root, c, sid=sid6))
+            assert decision(r) != "deny", "a lookalike was refused: %r -> %r" % (c, reason(r))
+        # ... at the warn level nothing is refused
+        at(199999)
+        for c in refused[:3]:
+            assert decision(run_gate(gate, bash(root, c, sid=sid6))) != "deny", "refused below stop: " + c
+
+        # --- the relative-cd case is refused, not merely warned: the guard sits before relative_cd
+        at(200000)
+        r = run_gate(gate, bash(root, "cd App && npm run test:e2e", sid=sid6))
+        assert decision(r) == "deny", r
+
+        # --- mutation: remove the guard row, the refusal must go
+        row = [g for g in cg.GUARDS if g[0] == "guard_windowserver_ports"]
+        assert len(row) == 1
+        kept = cg.GUARDS
+        cg.GUARDS = tuple(g for g in kept if g[0] != "guard_windowserver_ports")
+        try:
+            assert decision(run_gate(gate, bash(root, "npx playwright test", sid=sid6))) != "deny", (
+                "the refusal survived removing its guard - the case tested something else")
+        finally:
+            cg.GUARDS = kept
+
+        # --- fail open: every failure kind allows and logs
+        def fails(**kw):
+            at(250000)
+            state.update(kw)
+            before = len(gitlog(root))
+            r = run_gate(gate, bash(root, "npx playwright test", sid=sid6))
+            assert decision(r) != "deny", "a failed measurement refused: %r %r" % (kw, r)
+            assert "CMD-ADVISORY(windowserver:" in gitlog(root)[before:], (kw, gitlog(root)[-300:])
+        fails(pids="")
+        fails(rc=1)
+        fails(raise_=None, **{"raise": subprocess.TimeoutExpired("top", 5)})
+        fails(ports="lots")
+        state["raise"] = None
+        cg.WS_PLATFORM = "linux"
+        if os.path.exists(cache):
+            os.remove(cache)
+        state["ports"] = "250000"
+        assert cg.ws_reading(sdir, {}) is None, "measured on a non-macOS platform"
+        cg.WS_PLATFORM = "darwin"
+
+        # --- the cache: reused within the TTL, a failure honoured, dropped on a dead pid or a future ts
+        at(210000)
+        del calls[:]
+        cg.ws_reading(sdir, {})
+        cg.ws_reading(sdir, {})
+        assert calls.count("top") == 1, "the cache was not reused: %r" % (calls,)
+        assert calls.count("pgrep") == 1, "pgrep ran on a cache hit: %r" % (calls,)
+        cg._pid_alive = lambda pid: False
+        cg.ws_reading(sdir, {})
+        assert calls.count("top") == 2, "a dead pid did not drop the cache: %r" % (calls,)
+        cg._pid_alive = lambda pid: True
+        state["rc"] = 1
+        if os.path.exists(cache):
+            os.remove(cache)
+        cg.ws_reading(sdir, {})
+        cg.ws_reading(sdir, {})
+        assert calls.count("top") == 3, "a cached failure was not honoured: %r" % (calls,)
+        state["rc"] = 0
+        with open(cache, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time() + 3600, "pids": [4242], "ports": 1}, f)
+        assert cg.ws_reading(sdir, {})["ports"] == 210000, "a future timestamp was trusted"
+        cg.ws_reading(sdir, {}, now=time.time() + cg.WS_TTL + 5)
+        assert calls.count("top") == 5, "an expired cache was reused: %r" % (calls,)
+
+        # --- the switch off: nothing is measured, nothing is said, nothing refused
+        at(250000)
+        del calls[:]
+        sid7 = "s-ws7"
+        stamp_session(gate, sdir, sid7)
+        with project_cfg(root, guard_windowserver_ports=False):
+            r = tool_call(sid7, "Read")
+            assert "WindowServer" not in note(r), r
+            r = run_gate(gate, bash(root, "npx playwright test", sid=sid7))
+            assert decision(r) != "deny", r
+        assert "top" not in calls, "the switch was off and top still ran: %r" % (calls,)
+
+        # --- thresholds from config
+        at(120000)
+        with project_cfg(root, windowserver_ports_warn=100000, windowserver_ports_stop=110000):
+            assert decision(run_gate(gate, bash(root, "npx playwright test", sid=sid6))) == "deny"
+        assert cg.ws_thresholds({"windowserver_ports_warn": "x", "windowserver_ports_stop": -1}) == (
+            150000, 200000)
+    finally:
+        cg.WS_PLATFORM, cg.WS_RUN, cg._pid_alive = saved
+        if os.path.exists(cache):
+            os.remove(cache)
+    print("ok - WindowServer ports: every tool told, once per agent and pid; browser commands refused")
+
+
 def case_session_cwd_is_recorded(gate, sdir, root):
     """⭐ THE SESSION'S START-TIME WORKING DIRECTORY, kept so a resume can find the work.
 
@@ -3956,6 +4233,7 @@ def main():
         case_model_switch_and_hold(gate, sdir, root)
         case_session_cwd_is_recorded(gate, sdir, root)
         case_wind_down_on_every_tool(gate, sdir, root)
+        case_windowserver_ports(gate, sdir, root)
         case_agent_report_file(gate, sdir, root)
         case_unpushed(gate, sdir, root)
         # ⚠ Last: it moves the fixture's branch, and the cases above assume `master`.

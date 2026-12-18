@@ -72,6 +72,7 @@ skill 是模型看了描述之後**自己決定**要不要用；文件是模型*
 | ⭐ 這個 repo 裡有**另一個活著的 session**、而你沒載入 `cowork`，第一次寫入或 commit **拒絕一次** | `guard_cowork_first`、`peer_alive_min`（15 分鐘）。只是提醒，一個 session 一次 |
 | ⛔ 工作階段**被重開後沒有重新報到**，第一次寫入或 commit **拒絕一次**（有人在、而且 repo 裡有別的活 session 或用過 `cowork`） | `guard_wake_checkin`（0.78.0）。報到＝寫進協作板、帶有自己 session id 的內容；寫了就放行，已經是最新的重試一次也放行 |
 | ⭐ **claude-mem 的記憶搜尋沒指定專案，自動限定在本專案** —— 沒裝 claude-mem 就什麼都不做 | `guard_claude_mem_project`（0.72.0）。不拒絕、不跳過權限提示。見下方「claude-mem 搜尋限定在本專案」 |
+| ⛔ macOS：**系統視窗程式 WindowServer 的連接埠（mach port）快用完**時，15 萬起提醒所有工作階段，20 萬起要所有工作階段照「全部停下」的做法收工、並**拒絕啟動瀏覽器的指令**（Playwright 測試、`browser.cjs open`、headless Chrome）。用完時 macOS 會把整個登入強制登出，只有登出再登入能歸零 | `guard_windowserver_ports`、`windowserver_ports_warn`、`windowserver_ports_stop`（0.93.4）。每個工具呼叫都會帶到提醒（每個工作階段、每個子代理各一次）；量不到就放行並記錄。更新時正在跑的工作階段要重開一次才有 |
 
 ⭐ **價格從 Anthropic 官方定價頁抓，不是手打的。**
 `hooks/model_pricing.py` 把
@@ -1993,6 +1994,7 @@ one are byte-identical on screen. Each has its own switch; all default to on.
 | ⭐ **another live session in this repository** and `cowork` not loaded: the first write or commit is refused **once** | `guard_cowork_first`, `peer_alive_min` (15 min). A nag, once per session |
 | ⛔ a session **resumed without re-checking-in**: the first write or commit is refused **once** (attended, with a live peer or `cowork` used) | `guard_wake_checkin` (0.78.0). A check-in is a board write carrying its own session id; that write passes, and a retry passes when it is already current |
 | ⭐ **a claude-mem memory search with no project is scoped to this project** — without claude-mem installed it does nothing | `guard_claude_mem_project` (0.72.0). Never refuses, never skips the permission prompt. See "claude-mem searches scoped to this project" below |
+| ⛔ macOS: when **WindowServer's mach-port count** nears its limit, every session is warned from 150 000, and from 200 000 every session is told to stop the "everyone stop" way and **commands that start a browser are refused** (Playwright tests, `browser.cjs open`, headless Chrome). At the limit macOS logs the whole user out; only a logout and login reset it | `guard_windowserver_ports`, `windowserver_ports_warn`, `windowserver_ports_stop` (0.93.4). The notice rides on every tool call (once per session and per sub-agent); no reading means allowed and logged. A session running at the update gets it after one restart |
 
 ⛔ **Every one of these exists because the rule was already written down, read, and broken
 anyway.** Four were broken in ONE session on 2026-08-27, two of them by the agent that had

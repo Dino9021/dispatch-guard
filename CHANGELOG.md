@@ -33,6 +33,28 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.93.4
+
+- **用量行上的「API 429」說明不再停在舊的那一次**（擁有者 2026-12-18：「usage 查詢倍 block, 備用的似乎沒有起作用」）。實測：
+  15:33 收到一次 429，18:09 起每次都是 403（憑證被拒），到 20:25 那一行還寫 `API 429 since 15:33, next try 16:03`——錯的
+  原因、而且下次重試時間早已過去。現在另存最近一次失敗（`fetch.lasterr`），說明寫最近那一種（403 會寫
+  `API 403 (token rejected) since …`），下次重試從最後一次嘗試算起；成功後清掉。沒有 HTTP 狀態碼的失敗寫成
+  看得懂的種類（`no token`、`token expired`、`bad response`），不再取原因的第一個字（Windows 審查時看到
+  `API OAuth since …`）。調查記錄在
+  `Memory/tasks/20261218-202500-usage-blocked-fallback-empty/`。
+- **Mac：用量查詢只讀 Claude Code 自己用的那一份憑證**（擁有者 2026-12-18 選「B 准我查外掛用哪份憑證」，選項寫「確認後才能修
+  挑選規則」）。Mac 的鑰匙圈可能有兩份 Claude 憑證，以前讀兩份、挑到期最晚的（2026-11-22 擁有者選的規則）。實測 12-18：兩份是
+  **不同帳號**，另一個帳號那份到期較晚，外掛就去查了別人的帳號（整晚 403）。現在只讀 Claude Code 依 `CLAUDE_CONFIG_DIR` 用的
+  那份（有設就是帶後綴的，沒設就是不帶的），另一份完全不讀；那份不在或被拒，就顯示查不到和原因，不拿別的帳號的數字。代價：
+  某個程式的 `CLAUDE_CONFIG_DIR` 和它的 Claude Code 不同時，會讀到另一個名字的那份。ADR 與兩輪審查在同一個資料夾。
+- **macOS：WindowServer 的連接埠快用完時，提醒所有工作階段停下，並拒絕啟動瀏覽器的指令**（擁有者 2026-12-18：「快到上限時自動擋住
+  瀏覽器測試」「提醒給我沒有用，我可能不在現場」；門檻選「200,000」；修正：到門檻會通知所有代理停，就不要禁止其他工具）。12-18 15:50
+  整台 Mac 被強制登出，原因是 WindowServer 的 mach port 用完（約 305 834 個，只有登出能歸零）。新的 `guard_windowserver_ports`：
+  每分鐘最多用 `top` 量一次（全機共用快取 `windowserver-ports.json`），15 萬起每個工具呼叫都帶一次提醒（每個工作階段、每個子代理、
+  每個 WindowServer 各一次），20 萬起要所有工作階段照「全部停下」收工、每次 prompt 都再說一次，並拒絕 Playwright 測試、`browser.cjs open`、
+  headless Chrome 這類指令；其他工具一律不擋。量不到（非 macOS、`top` 失敗）就放行並記錄。⚠ **更新時正在跑的工作階段，要重開一次
+  才有這個保護**。ADR 與兩輪審查在 `Memory/tasks/20261218-221500-windowserver-port-gate/`。
+
 ## 0.93.3
 
 - **擁有者說「大家停下來」時怎麼停**（擁有者 2026-12-17：「當擁有者說『大家停下來』時：要求每個 Session 等手邊的任務或子代理
@@ -4192,6 +4214,35 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.93.4
+
+- **The usage line's "API 429" note no longer sticks to the old failure** (owner 2026-12-18: 「usage 查詢倍 block,
+  備用的似乎沒有起作用」). Measured: one 429 at 15:33, a 403 (token rejected) on every try from 18:09, and at 20:25 the
+  line still said `API 429 since 15:33, next try 16:03` - the wrong cause, and a retry time long past. The latest failure
+  is now kept apart (`fetch.lasterr`); the note names that kind (a 403 reads `API 403 (token rejected) since ...`) and
+  counts the next try from the last attempt; a success clears it. A failure with no HTTP status gets a readable kind
+  (`no token`, `token expired`, `bad response`) instead of the reason's first word (the Windows review saw
+  `API OAuth since ...`). Investigation in
+  `Memory/tasks/20261218-202500-usage-blocked-fallback-empty/`.
+- **Mac: the usage fetch reads only the credential Claude Code itself uses** (owner 2026-12-18 chose "B 准我查外掛用哪份
+  憑證", whose option text said the picking rule is fixed after the check). A Mac keychain may hold two Claude items;
+  until now both were read and the later expiry won (the rule the owner chose on 2026-11-22). Measured 2026-12-18:
+  the two held **different accounts**, the other account's item expired later, and the plugin asked about the wrong
+  account (403 all evening). Now only the item Claude Code uses for `CLAUDE_CONFIG_DIR` is read (suffixed when set,
+  plain when not), and the other is never read; when it is missing or rejected the line says so, never showing
+  another account's figures. Price: a process whose `CLAUDE_CONFIG_DIR` differs from its Claude Code's reads the
+  other name. ADR and both review rounds in the same task folder.
+- **macOS: when WindowServer's mach ports run low, every session is told to stop and commands that start a browser
+  are refused** (owner 2026-12-18: 「快到上限時自動擋住瀏覽器測試」, 「提醒給我沒有用，我可能不在現場」; threshold "200,000";
+  amendment: tell every agent at the threshold and ban no other tool). At 15:50 that day the whole Mac session was
+  logged out because WindowServer ran out of mach ports (~305 834; only a logout resets them). The new
+  `guard_windowserver_ports` measures with `top` at most once a minute machine-wide (`windowserver-ports.json`); from
+  150 000 every tool call carries one notice (per session, per sub-agent, per WindowServer pid); from 200 000 every
+  session is told to stop the "everyone stop" way, every prompt hears it again, and Playwright tests, `browser.cjs
+  open` and headless Chrome are refused; no other tool is. No reading (not macOS, `top` failing) allows and logs.
+  ⚠ **A session already running when the update is installed is protected only after it restarts once.** ADR and both
+  review rounds in `Memory/tasks/20261218-221500-windowserver-port-gate/`.
 
 ## 0.93.3
 

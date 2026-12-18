@@ -676,7 +676,7 @@ def _claude_config_dir():
 
 
 def _keychain_services():
-    """Both names Claude Code may keep its keychain item under.
+    """Both names Claude Code may keep its keychain item under: (plain, suffixed).
 
     ⭐ With $CLAUDE_CONFIG_DIR set, Claude Code keeps and REFRESHES the item under
     `Claude Code-credentials-<sha256(config dir)[:8]>`, and the plain name is left to expire.
@@ -684,6 +684,7 @@ def _keychain_services():
     appeared six minutes later, and every fetch after the plain item's expiry said "OAuth
     token expired" for nine hours. Evidence:
     Memory/tasks/20261122-104947-keychain-config-dir-suffix/FINDINGS.md.
+    Which of the two is READ is _keychain_service(), not this function.
     """
     digest = hashlib.sha256(_claude_config_dir().encode("utf-8")).hexdigest()[:8]
     return (KEYCHAIN_SERVICE, KEYCHAIN_SERVICE + "-" + digest)
@@ -715,12 +716,27 @@ def _keychain_item(service):
         return None
 
 
+def _keychain_service():
+    """The ONE keychain item name Claude Code itself uses for this configuration: the suffixed
+    name when $CLAUDE_CONFIG_DIR is set (non-empty), the plain name when it is not.
+
+    ⛔ NEVER THE OTHER NAME, AND NEVER CHOSEN BY EXPIRY (0.93.4, ADR
+    Memory/tasks/20261218-202500-usage-blocked-fallback-empty/ADR.md). Until 0.93.3 both items
+    were read and the later expiry won. Measured 2026-12-18 on the Mac: the two items held
+    DIFFERENT ACCOUNTS, something kept the other account's plain item refreshed, so it expired
+    later and won - the fetch asked about the wrong account and got HTTP 403 all evening,
+    while Claude Code's own item (the suffixed one) answered 429. On a day that other token
+    works, the line would show the other account's figures as a plausible number. So when
+    this item is missing or rejected the answer is "no number" with its reason, never the
+    other account's figures.
+    """
+    plain, suffixed = _keychain_services()
+    return suffixed if os.environ.get("CLAUDE_CONFIG_DIR") else plain
+
+
 def _keychain_credentials():
-    """The credentials blob from the macOS keychain, or None: of the items under
-    _keychain_services() that exist, the one whose token expires LATEST - the one Claude
-    Code is still refreshing, whichever way $CLAUDE_CONFIG_DIR is set today."""
-    blobs = [b for b in map(_keychain_item, _keychain_services()) if b]
-    return max(blobs, key=_blob_expiry, default=None)
+    """The credentials blob from the macOS keychain item _keychain_service() names, or None."""
+    return _keychain_item(_keychain_service())
 
 
 def _read_credentials():
@@ -1249,14 +1265,79 @@ def _note_rate_limit(sdir, hit, reason=""):
         pass                                     # the plain fetch_seconds claim still holds
 
 
+LAST_ERROR = "fetch.lasterr"
+
+
+# ⭐ WIN review of 0.93.4: a reason with no HTTP status was labelled by its first word, so the line
+# read `API no since ...` (no OAuth token), `API OAuth since ...` (token expired) or `API response
+# since ...`. These readable kinds are also stable, so `since` survives a repeat.
+_FAILURE_KINDS = (("no OAuth token", "no token"), ("OAuth token expired", "token expired"),
+                  ("unparseable", "bad response"), ("unexpected response", "bad response"),
+                  ("response carried", "bad response"))
+
+
+def _failure_kind(reason):
+    """The kind of a failure that carries no HTTP status: readable, and the same on every repeat."""
+    text = str(reason or "")
+    for prefix, kind in _FAILURE_KINDS:
+        if text.startswith(prefix):
+            return kind
+    return text.split(" ")[0][:40] or "error"     # an exception class name, such as URLError
+
+
+def _note_failure(sdir, reason):
+    """Remember the LATEST failure kind and since when it has been that kind (0.93.4). None clears it.
+
+    ⭐ Measured 2026-12-18 on the Mac: one 429 at 15:33, then a 403 every 30 minutes from 18:09, while
+    the line kept saying `API 429 since 15:33, next try 16:03` at 20:25 - the cause and the time both
+    wrong, because only the 429 streak was ever recorded. The streak still governs the backoff; this
+    record only says what the server answered last."""
+    path = os.path.join(sdir, LAST_ERROR)
+    try:
+        if reason is None:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        m = re.match(r"HTTP (\d+)", reason or "")
+        kind = m.group(1) if m else _failure_kind(reason)
+        now = time.time()
+        old = read_json(path, None)
+        since = old.get("since") if isinstance(old, dict) and old.get("kind") == kind else None
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"kind": kind, "since": since if isinstance(since, (int, float)) else now,
+                       "last": now}, f)
+    except OSError:
+        pass
+
+
 def rate_limit_note(sdir, due):
-    """`API 429 since 22:04, next try 22:38` while a streak lasts, else None."""
+    """`API 429 since 22:04, next try 22:38` while the API is failing, else None.
+
+    ⭐ 0.93.4: names the LATEST failure (`API 403 (token rejected) since 18:09, ...`), and the next try is
+    counted from the last ATTEMPT (fetch.claim), which is what _claim_decide() waits on - not from the
+    last 429."""
     rl = rate_limited(sdir)
-    if not rl:
+    le = read_json(os.path.join(sdir, LAST_ERROR), None)
+    le = le if isinstance(le, dict) and isinstance(le.get("since"), (int, float)) else None
+    if le and le.get("kind") == "429" and not rl:
+        le = None                                # the 429 streak is the authority on 429s
+    if not rl and not le:
         return None
-    return "API 429 since %s, next try %s" % (
-        time.strftime("%H:%M", time.localtime(rl["since"])),
-        time.strftime("%H:%M", time.localtime(rl["last"] + _backoff(rl, due))))
+    wait = max(due, _backoff(rl, due)) if rl else due
+    try:
+        last_try = os.path.getmtime(os.path.join(sdir, "fetch.claim"))
+    except OSError:
+        last_try = (le or {}).get("last") or (rl or {}).get("last") or time.time()
+    kind = le["kind"] if le else "429"
+    if kind == "429":
+        since = (rl or le)["since"]
+        label = "429"
+    else:
+        since = le["since"]
+        label = kind + (" (token rejected)" if kind in ("401", "403") else "")
+    return "API %s since %s, next try %s" % (
+        label, time.strftime("%H:%M", time.localtime(since)),
+        time.strftime("%H:%M", time.localtime(last_try + wait)))
 
 
 def ensure_fresh(sdir, cfg, force=False, override=False):
@@ -1313,9 +1394,11 @@ def ensure_fresh(sdir, cfg, force=False, override=False):
         _log_fetch(sdir, got)
         if got.startswith("HTTP 429"):
             _note_rate_limit(sdir, True, got)
+        _note_failure(sdir, got)
         _cli_fallback(sdir, cfg, prev, ok=False)
         return prev, got                         # the OLD record survives a failure
     _note_rate_limit(sdir, False)
+    _note_failure(sdir, None)
     _cli_fallback(sdir, cfg, prev, ok=True)
     _write_record(sdir, cfg, got, prev)
     return got, None
@@ -4139,30 +4222,36 @@ def selftest():
         for plat in ("win32", "darwin", "linux"):
             assert _case(plat, _file_blob, out=_kc_blob) == ("sk-FAKE-file", "o-file", 0), plat
         # No file on a Mac: the keychain answers - token AND org id, the two readers, each
-        # asking both item names.
-        assert _case("darwin", None, out=_kc_blob) == ("sk-FAKE-kc", "o-kc", 4)
+        # asking the ONE item name Claude Code uses (0.93.4; until 0.93.3 both names, 4 calls).
+        assert _case("darwin", None, out=_kc_blob) == ("sk-FAKE-kc", "o-kc",2)
         # No file elsewhere: the keychain is not a thing there, so it is never asked.
         assert _case("win32", None, out=_kc_blob) == (None, None, 0)
         assert _case("linux", None, out=_kc_blob) == (None, None, 0)
         # A keychain that refuses, or answers with something that is not the blob: no token,
         # no exception - the same "no data" a missing file gives.
-        assert _case("darwin", None, rc=44, out="") == (None, None, 4)
-        assert _case("darwin", None, out="not json") == (None, None, 4)
-        assert _case("darwin", None, out="[1, 2]") == (None, None, 4)
+        assert _case("darwin", None, rc=44, out="") == (None, None,2)
+        assert _case("darwin", None, out="not json") == (None, None,2)
+        assert _case("darwin", None, out="[1, 2]") == (None, None,2)
         # ⭐ $CLAUDE_CONFIG_DIR RENAMES THE ITEM (2026-11-22): the suffix is sha256 of the
-        # config dir, ~/.claude when unset, and of the two items the LATER expiry wins - the
-        # stale plain item must not shadow the one Claude Code is refreshing, either way.
+        # config dir, ~/.claude when unset.
+        # ⛔ 0.93.4: ONLY the item Claude Code uses for this configuration is read - the
+        # suffixed one when the variable is set, the plain one when it is not - and expiry
+        # does not choose. Measured 2026-12-18: the two items held DIFFERENT ACCOUNTS and the
+        # later-expiry rule picked the other account's item (ADR 20261218-202500).
         def _kc_tok(tok, exp):
             return json.dumps({"claudeAiOauth": {"accessToken": tok, "expiresAt": exp}})
         os.environ["CLAUDE_CONFIG_DIR"] = "/Users/someone/.claude"
         _suf = KEYCHAIN_SERVICE + "-" + hashlib.sha256(b"/Users/someone/.claude").hexdigest()[:8]
         assert _keychain_services() == (KEYCHAIN_SERVICE, _suf), _keychain_services()
         _old, _new = _kc_tok("sk-old", 1000), _kc_tok("sk-new", 2000)
+        # Variable set: the suffixed item wins even with the EARLIER expiry; the plain one is
+        # never even asked.
+        assert _case("darwin", None, by={KEYCHAIN_SERVICE: _new, _suf: _old})[0] == "sk-old"
+        assert _kc["asked"] == [_suf, _suf], _kc["asked"]
         assert _case("darwin", None, by={KEYCHAIN_SERVICE: _old, _suf: _new})[0] == "sk-new"
-        assert _kc["asked"][:2] == [KEYCHAIN_SERVICE, _suf], _kc["asked"]
-        assert _case("darwin", None, by={KEYCHAIN_SERVICE: _new, _suf: _old})[0] == "sk-new"
+        # ... and with only the OTHER (plain) item present there is no token - no fallback.
+        assert _case("darwin", None, by={KEYCHAIN_SERVICE: _new})[0] is None
         assert _case("darwin", None, by={_suf: _old})[0] == "sk-old"
-        assert _case("darwin", None, by={KEYCHAIN_SERVICE: _old})[0] == "sk-old"
         assert _case("darwin", None, by={})[0] is None
         # The file follows $CLAUDE_CONFIG_DIR too.
         _seen = []
@@ -4174,6 +4263,16 @@ def selftest():
         _home_suf = hashlib.sha256(os.path.join(os.path.expanduser("~"), ".claude")
                                    .encode("utf-8")).hexdigest()[:8]
         assert _keychain_services()[1] == KEYCHAIN_SERVICE + "-" + _home_suf
+        _hs = KEYCHAIN_SERVICE + "-" + _home_suf
+        # Variable unset: the plain item wins even with the earlier expiry; only the suffixed
+        # one present -> no token (no fallback).
+        assert _case("darwin", None, by={KEYCHAIN_SERVICE: _old, _hs: _new})[0] == "sk-old"
+        assert _kc["asked"] == [KEYCHAIN_SERVICE, KEYCHAIN_SERVICE], _kc["asked"]
+        assert _case("darwin", None, by={_hs: _new})[0] is None
+        # An EMPTY variable counts as unset, the same as _claude_config_dir() treats it.
+        os.environ["CLAUDE_CONFIG_DIR"] = ""
+        assert _case("darwin", None, by={KEYCHAIN_SERVICE: _old, _hs: _new})[0] == "sk-old"
+        os.environ.pop("CLAUDE_CONFIG_DIR")
         # $ANTHROPIC_TOKEN still wins, and the keychain is not asked for the token.
         os.environ["ANTHROPIC_TOKEN"] = "sk-env"
         assert _case("darwin", None, out=_kc_blob)[0] == "sk-env"
@@ -4275,6 +4374,28 @@ def selftest():
         assert _claim_attempt(tmp, 120), "past Retry-After the next try must be allowed"
         _note_rate_limit(tmp, True, "HTTP 429 rate limited - backing off")
         assert rate_limited(tmp)["retry_after"] is None, "a 429 without the header drops it"
+        # ⭐ 0.93.4: the note names the LATEST failure and counts the next try from the last attempt.
+        # Measured 2026-12-18: one 429 at 15:33, 403s from 18:09, and at 20:25 the line still said
+        # `API 429 since 15:33, next try 16:03`.
+        _note_failure(tmp, "HTTP 429 rate limited - backing off")
+        _note_failure(tmp, "HTTP 403 - token expired or rejected")
+        _t403 = read_json(os.path.join(tmp, LAST_ERROR), {})["since"]
+        _note_failure(tmp, "HTTP 403 - token expired or rejected")
+        assert read_json(os.path.join(tmp, LAST_ERROR), {})["since"] == _t403, "a repeat kept 'since'"
+        _claim_t = time.time() - 60
+        os.utime(os.path.join(tmp, "fetch.claim"), (_claim_t, _claim_t))
+        _n = rate_limit_note(tmp, 120) or ""
+        _want = time.strftime("%H:%M", time.localtime(_claim_t + max(120, _backoff(rate_limited(tmp), 120))))
+        assert _n.startswith("API 403 (token rejected) since "), _n
+        assert _n.endswith("next try " + _want), (_n, _want)
+        _note_failure(tmp, None)
+        assert (rate_limit_note(tmp, 120) or "").startswith("API 429 since"), rate_limit_note(tmp, 120)
+        # WIN review: a failure with no HTTP status gets a readable kind, not its first word.
+        _note_failure(tmp, "OAuth token expired 2026-12-18 20:00 - open a Claude session to refresh it")
+        assert (rate_limit_note(tmp, 120) or "").startswith("API token expired since"), rate_limit_note(tmp, 120)
+        _note_failure(tmp, "no OAuth token (~/.claude/.credentials.json)")
+        assert (rate_limit_note(tmp, 120) or "").startswith("API no token since"), rate_limit_note(tmp, 120)
+        _note_failure(tmp, None)
         _note_rate_limit(tmp, False)
         # ⛔ And an empty record from a caller must NOT be mistaken for "no data exists".
         assert verdict(tmp, cfg, data={})["verdict"] != "NO-DATA", (

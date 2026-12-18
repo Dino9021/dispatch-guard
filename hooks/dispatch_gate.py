@@ -2181,6 +2181,110 @@ def gate_log_tail(sdir, lines=12):
         return ""
 
 
+def ws_ports_note(payload, root, sdir, cfg, prompt=False, now=None):
+    """(text, screen) when WindowServer's port count has crossed a threshold, else (None, None).
+
+    ⭐ ADR Memory/tasks/20261218-221500-windowserver-port-gate. Sent on EVERY tool's PreToolUse,
+    beside wind_down_note(), because most of the growth came from tools no browser guard sees
+    (AppKit/PDFKit/Quartz command-line tools) and the owner banned none of them: everyone is TOLD
+    instead (review-2 R2-1: a guard in cmd_guards.GUARDS is reached by shell tools only).
+
+    ⚠ ONCE per session + agent_id + WindowServer pid + level, like wind_down_note's marker: a
+    sub-agent's payload carries its parent's session id, so without agent_id the first sub-agent
+    would use up the supervisor's notice. A new pid (a logout) re-arms both levels.
+    ⭐ `prompt=True` (UserPromptSubmit): at the stop level it is said EVERY time, because an owner's
+    prompt and a usage-resume wake both arrive that way and must not start work unwarned.
+    ⚠ The screen line is once per session (never for a sub-agent), and never consumed by an Agent
+    call, whose emission path carries no screen line.
+    ⛔ Never a permission decision; the refusal of browser commands is cmd_guards' job.
+    """
+    level, r = cmd_guards.ws_level(sdir, cfg, log=lambda m: log(root, m), now=now)
+    if not level:
+        return None, None
+    n = r["ports"]
+    _warn, stop = cmd_guards.ws_thresholds(cfg)
+    agent = payload.get("agent_id")
+    sid = payload.get("session_id")
+    mark = state_path(sdir, sid, "ws-ports" + ("-" + str(agent) if agent else ""))
+    pid_key = ",".join(str(p) for p in r.get("pids") or [])
+    try:
+        with open(mark, encoding="utf-8") as f:
+            seen = json.load(f)
+        if not isinstance(seen, dict) or seen.get("pid") != pid_key:
+            raise ValueError("new WindowServer")
+    except (OSError, ValueError):
+        seen = {"pid": pid_key, "told": [], "screen": []}
+    told, screened = list(seen.get("told") or []), list(seen.get("screen") or [])
+    say = level not in told or (prompt and level == "stop")
+    # ⭐ The screen line is owed until a call that can show it: an Agent call said the text but
+    # could not show the line, so the next Read shows the line alone.
+    show = (not agent and level not in screened
+            and (prompt or payload.get("tool_name") != "Agent"))
+    if not say and not show:
+        return None, None
+    if level not in told:
+        told.append(level)
+    if show:
+        screened.append(level)
+    try:
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        with open(mark, "w", encoding="utf-8") as f:
+            json.dump({"pid": pid_key, "told": told, "screen": screened}, f)
+    except OSError:
+        pass
+    log(root, "WINDOWSERVER(%s) ports=%d%s%s" % (level, n, " agent=" + str(agent) if agent else "",
+                                                  " prompt" if prompt else ""))
+    text = None
+    if say:
+        text = (cmd_guards.ws_stop_text(n, sub_agent=bool(agent)) if level == "stop"
+                else cmd_guards.ws_warn_text(n, stop))
+    return text, (cmd_guards.ws_screen(level, n, stop) if show else None)
+
+
+def with_ws_prompt_note(payload, root, sdir, cfg, emit):
+    """Run a UserPromptSubmit emitter, adding the WindowServer notice to whatever it prints.
+
+    ⭐ COMPOSED, NOT A SECOND PRINT: a hook prints ONE object. on_user_prompt() prints from several
+    places, so its output is captured and the notice joined into it - into additionalContext and
+    the screen line; a held prompt (`decision: block`) is left exactly as it is.
+    ⛔ WRAPPED: anything going wrong here prints the emitter's own output unchanged.
+    """
+    import io as _io
+    buf, real = _io.StringIO(), sys.stdout
+    sys.stdout = buf
+    try:
+        result = emit()
+    finally:
+        sys.stdout = real
+    out = buf.getvalue()
+    try:
+        stripped = out.strip()
+        obj = json.loads(stripped) if stripped else {}
+        if not isinstance(obj, dict) or obj.get("decision") == "block" or "\n" in stripped:
+            raise ValueError("not composable")
+    except (ValueError, AttributeError):
+        sys.stdout.write(out)           # a held prompt or an unknown shape: left exactly as it is
+        return result
+    try:
+        text, screen = ws_ports_note(payload, root, sdir, cfg, prompt=True)
+    except Exception as exc:
+        log(root, "WINDOWSERVER-NOTE-FAILED %r" % (exc,))
+        text = screen = None
+    if not text and not screen:
+        sys.stdout.write(out)
+        return result
+    hs = obj.setdefault("hookSpecificOutput", {"hookEventName": "UserPromptSubmit"})
+    if not isinstance(hs, dict):
+        sys.stdout.write(out)
+        return result
+    hs.setdefault("hookEventName", "UserPromptSubmit")
+    hs["additionalContext"] = "\n\n".join(t for t in (hs.get("additionalContext"), text) if t)
+    if screen:
+        obj["systemMessage"] = " ".join(t for t in (obj.get("systemMessage"), screen) if t)
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    return result
+
+
 def wind_down_note(payload, root, sdir, cfg, now=None):
     """The PACE/STOP wind-down, at most once per level per agent. Text, or None.
 
@@ -2702,6 +2806,9 @@ def emit_with(event, own_text, wind, systemMessage=None):
     """
     parts = [t for t in (own_text, wind) if t]
     if not parts:
+        if systemMessage:
+            # ⭐ 0.93.4: a screen line alone (the WindowServer line an Agent call could not show).
+            print(json.dumps({"systemMessage": systemMessage}, ensure_ascii=False))
         return None
     return context_note(event, "\n\n".join(parts), systemMessage=systemMessage)
 
@@ -3201,6 +3308,11 @@ def prompt_hold(payload, root, sdir, cfg):
         "模型價格 / Model price: %s $%g > $%g (dispatch-guard) " % (model, price, limit),
         "再送一次＝繼續用這個模型；或先用 /model 換模型。",
         "Send again to keep this model, or switch with /model first."])
+
+
+def join_screen(*lines):
+    """Screen lines joined with a space, or None."""
+    return " ".join(t for t in lines if t) or None
 
 
 def pre_finish(event, payload, root, sdir, cfg, own_text, wind, systemMessage=None):
@@ -6026,7 +6138,9 @@ def main():
     if event == "SessionStart":
         return on_session_start(payload, root, sdir, cfg)
     if event == "UserPromptSubmit":
-        return on_user_prompt(payload, root, sdir, cfg)
+        # ⭐ 0.93.4: at the WindowServer stop level every prompt is told again (ADR review-2 R2-2).
+        return with_ws_prompt_note(payload, root, sdir, cfg,
+                                   lambda: on_user_prompt(payload, root, sdir, cfg))
     # ⛔ BEFORE the `tool != "Agent"` fall-through below: a Stop payload carries no tool name.
     if event == "Stop":
         return on_stop(payload, root, sdir, cfg)
@@ -6119,6 +6233,15 @@ def main():
             wind = wind_down_note(payload, root, sdir, cfg)
         except Exception as exc:
             log(root, "WIND-DOWN-FAILED %r" % (exc,))
+        # ⭐ 0.93.4: the WindowServer notice rides in the same channel, for every tool (ADR
+        # 20261218-221500, review-2 R2-1). ⛔ WRAPPED: it must never cost the call.
+        try:
+            ws_text, ws_scr = ws_ports_note(payload, root, sdir, cfg)
+            if ws_text:
+                wind = "\n\n".join(t for t in (wind, ws_text) if t)
+            post_screen = ws_scr
+        except Exception as exc:
+            log(root, "WINDOWSERVER-NOTE-FAILED %r" % (exc,))
     elif post_note:
         # ⭐ the HANDOFF-write arm's ARMED line (0.68, ADR 20261001-085000 D2): to the model through
         # `wind`, and to the person's screen - composed into this event's ONE print.
@@ -6137,8 +6260,9 @@ def main():
                     # A warning: text for the model, a line for the person, and NO permission
                     # decision - see context_note() for why "allow" would be a free pass.
                     return pre_finish(event, payload, root, sdir, cfg, v["model"], wind,
-                                      systemMessage=v["screen"])
-                return pre_finish(event, payload, root, sdir, cfg, None, wind)
+                                      systemMessage=join_screen(v["screen"], post_screen))
+                return pre_finish(event, payload, root, sdir, cfg, None, wind,
+                                  systemMessage=post_screen)
             else:
                 text = cmd_guards.after_command(payload, ctx)
                 if text or wind:
@@ -6178,10 +6302,10 @@ def main():
                 return deny(event, v["model"], systemMessage=v["screen"])
             if v:
                 return pre_finish(event, payload, root, sdir, cfg, v["model"], wind,
-                                  systemMessage=v["screen"])
+                                  systemMessage=join_screen(v["screen"], post_screen))
         except Exception as exc:
             log(root, "FILE-GUARDS-FAILED %r" % (exc,))
-        return pre_finish(event, payload, root, sdir, cfg, None, wind)
+        return pre_finish(event, payload, root, sdir, cfg, None, wind, systemMessage=post_screen)
 
     # ⭐ 0.72.0: a claude-mem memory search, scoped to this project (ADR
     # Memory/tasks/20261007-081315-claude-mem-search-project-scope/ADR.md). ⛔ WRAPPED like the

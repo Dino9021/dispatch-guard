@@ -46,9 +46,11 @@ Standard library only, like everything else here.
 """
 
 import hashlib
+import json
 import os
 import re
 import subprocess
+import sys
 import time
 
 # ⭐ EVERY GUARD HAS ITS OWN SWITCH, defaulting to on. A guard that cannot be turned off gets
@@ -1438,6 +1440,308 @@ def f_cowork_first(payload, ctx, tool, path, tool_input):
                         what="%s to `%s`" % (tool, os.path.basename(path or "?")))
 
 
+# ------------------------------------------------------------- WindowServer mach ports (0.93.4)
+# ⭐ ADR Memory/tasks/20261218-221500-windowserver-port-gate (owner 2026-12-18: 「快到上限時自動擋住瀏覽器
+# 測試」, 「如果到了門檻會通知所有代理停的話，就不要禁止 CE-3 他們用的工具」). macOS ends the whole login
+# session when WindowServer runs out of mach ports, and the count never falls until a logout. So:
+# at `windowserver_ports_warn` every session is told; at `windowserver_ports_stop` every session is
+# told to stop (dispatch_gate.ws_ports_note, on EVERY tool) and browser commands are refused here.
+# ⛔ FAILS OPEN: not macOS, no WindowServer, `top` failing or printing something unparsable - allow,
+# and log `CMD-ADVISORY(windowserver: …)`. A broken measurement never stops work.
+GUARD_DEFAULTS["guard_windowserver_ports"] = True
+GUARD_DEFAULTS["windowserver_ports_warn"] = 150000
+GUARD_DEFAULTS["windowserver_ports_stop"] = 200000
+WS_CACHE = "windowserver-ports.json"    # machine-wide, in the state folder
+WS_TTL = 60                             # seconds a reading (or a failure) is reused
+WS_TIMEOUT = 5                          # seconds before `top` is killed
+WS_LIMIT = 305834                       # 0x4aaaa, from the exit code users report; no Apple source
+# ⭐ INJECTABLE for the checks: the platform, and the runner that executes pgrep and top.
+WS_PLATFORM = sys.platform
+
+
+def _ws_run_default(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=WS_TIMEOUT)
+
+
+WS_RUN = _ws_run_default
+
+
+def ws_enabled(cfg):
+    return _truthy((cfg or {}).get("guard_windowserver_ports"),
+                   GUARD_DEFAULTS["guard_windowserver_ports"])
+
+
+def ws_thresholds(cfg):
+    """(warn, stop) as positive integers; a value that is not one falls back to its default."""
+    out = []
+    for key in ("windowserver_ports_warn", "windowserver_ports_stop"):
+        v = (cfg or {}).get(key)
+        try:
+            n = int(v)
+            if isinstance(v, bool) or n <= 0 or n != float(v):
+                raise ValueError(v)
+        except (TypeError, ValueError):
+            n = GUARD_DEFAULTS[key]
+        out.append(n)
+    return out[0], out[1]
+
+
+_WS_NUM = re.compile(r"^\s*(\d+)\s*([KkMm])?\s*[+-]?\s*$")
+
+
+def ws_parse(text):
+    """The port count from `top -l 1 -pid N -stats ports`, or None. The value is the line after
+    the `#PORTS` header: an integer, optionally with K/M and top's +/- trend mark."""
+    lines = [ln for ln in str(text or "").splitlines() if ln.strip()]
+    for i, ln in enumerate(lines):
+        if ln.strip().lstrip("#").strip().upper() == "PORTS" and i + 1 < len(lines):
+            m = _WS_NUM.match(lines[i + 1])
+            if not m:
+                return None
+            mult = {"k": 1000, "m": 1000000}.get((m.group(2) or "").lower(), 1)
+            return int(m.group(1)) * mult
+    return None
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except PermissionError:
+        return True                     # it exists; it is another user's (WindowServer is)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _ws_measure():
+    """(pids, ports, error) - measured now. ⚠ Every failure is an error string, never a raise."""
+    try:
+        r = WS_RUN(["pgrep", "-x", "WindowServer"])
+        pids = sorted(int(x) for x in (r.stdout or "").split() if x.isdigit())
+    except Exception as exc:
+        return [], None, "pgrep failed: %r" % (exc,)
+    if not pids:
+        return [], None, "no WindowServer pid"
+    best = None
+    for pid in pids:
+        try:
+            r = WS_RUN(["top", "-l", "1", "-pid", str(pid), "-stats", "ports"])
+        except subprocess.TimeoutExpired:
+            return pids, None, "top timed out"
+        except Exception as exc:
+            return pids, None, "top failed: %r" % (exc,)
+        if r.returncode != 0:
+            return pids, None, "top rc=%s" % (r.returncode,)
+        n = ws_parse(r.stdout)
+        if n is None:
+            return pids, None, "unparsable top output"
+        best = n if best is None else max(best, n)
+    return pids, best, None
+
+
+def ws_reading(sdir, cfg, now=None):
+    """{"pids", "ports", "error"} - the machine's WindowServer port count, cached for WS_TTL
+    seconds in the state folder - or None when this guard is off or this is not macOS.
+
+    ⭐ The switch is read FIRST: switched off, nothing is measured at all.
+    ⭐ A cached reading is reused only while it is younger than WS_TTL (a timestamp in the future
+    counts as stale) and every pid it names is still running - a logout starts a new WindowServer.
+    A failure is cached too, so a broken `top` costs one attempt a minute, not one per tool call."""
+    if not ws_enabled(cfg) or WS_PLATFORM != "darwin":
+        return None
+    now = time.time() if now is None else now
+    path = os.path.join(sdir, WS_CACHE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            c = json.load(f)
+        age = now - float(c["ts"])
+        pids = [int(p) for p in c.get("pids") or []]
+        if 0 <= age < WS_TTL and all(_pid_alive(p) for p in pids):
+            return {"pids": pids, "ports": c.get("ports"), "error": c.get("error")}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    pids, ports, error = _ws_measure()
+    rec = {"ts": now, "pids": pids, "ports": ports, "error": error}
+    try:
+        os.makedirs(sdir, exist_ok=True)
+        tmp = "%s.%d.tmp" % (path, os.getpid())
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    return {"pids": pids, "ports": ports, "error": error}
+
+
+def ws_level(sdir, cfg, log=None, now=None):
+    """(level, reading): level is None, "warn" or "stop". A failed measurement is None, logged."""
+    r = ws_reading(sdir, cfg, now=now)
+    if not r:
+        return None, r
+    if r.get("ports") is None:
+        if log:
+            log("CMD-ADVISORY(windowserver: %s)" % (r.get("error") or "no reading"))
+        return None, r
+    warn, stop = ws_thresholds(cfg)
+    n = r["ports"]
+    return ("stop" if n >= stop else "warn" if n >= warn else None), r
+
+
+def ws_stop_text(n, sub_agent=False):
+    """What every agent is told at the stop threshold - the owner's standing "everyone stop" order."""
+    head = ("dispatch-guard: WindowServer is at %d of ~%d mach ports. At the limit macOS ends the "
+            "whole login session, killing every app and every Claude session; only a logout and "
+            "login give the ports back. This is the owner's standing order to stop: " % (n, WS_LIMIT))
+    if sub_agent:
+        return head + ("finish the unit you were assigned without starting anything beyond it, "
+                       "and report back to your dispatcher.")
+    return head + ("stop the \"everyone stop\" way - finish what is already running without "
+                   "interrupting it, start nothing new, write the task's HANDOFF.md, tell the owner "
+                   "in one line that work waits for a logout, and end the turn.")
+
+
+def ws_warn_text(n, stop):
+    return ("dispatch-guard: WindowServer is at %d of ~%d mach ports, and the count only falls at a "
+            "logout. Nothing is refused yet; at %d every session is told to stop and browser "
+            "commands are refused. Start no new browser test run or batch of image/PDF tools "
+            "that you can avoid." % (n, WS_LIMIT, stop))
+
+
+def ws_screen(level, n, stop):
+    if level == "stop":
+        return ("dispatch-guard: WindowServer at %d ports (limit ~%d) - work stops; log out and "
+                "back in to reset it." % (n, WS_LIMIT))
+    return ("dispatch-guard: WindowServer at %d ports (limit ~%d) - at %d work stops; log out and "
+            "back in to reset it." % (n, WS_LIMIT, stop))
+
+
+# ⭐ WHICH COMMANDS ARE "BROWSER WORK" (ADR, "Which commands are refused"). Matched on the command
+# WORD of each segment, after heredoc bodies are dropped - never a substring anywhere in the line.
+_PW_SUBCOMMANDS = frozenset(("test", "codegen", "open", "screenshot", "pdf", "cr", "ff", "wk"))
+_PW_PATHS = ("/playwright", "/playwright/cli.js", "@playwright/test/cli.js")
+_BROWSER_PROGRAMS = frozenset(("chrome-headless-shell", "puppeteer"))
+_PM_RUNNERS = frozenset(("npm", "pnpm", "yarn", "bun"))
+
+
+def _unq(word):
+    return str(word or "").strip("\"'")
+
+
+def _is_playwright(word):
+    w = _unq(word).replace("\\", "/")
+    return w == "playwright" or any(w.endswith(p) for p in _PW_PATHS)
+
+
+def _pw_call(words):
+    """The words after the playwright program, or None when this segment does not run playwright."""
+    w = [_unq(x) for x in words]
+    if not w:
+        return None
+    if w[0] == "node" and len(w) > 1 and _is_playwright(w[1]):
+        return w[2:]
+    if _is_playwright(w[0]):
+        return w[1:]
+    if w[0] in ("npx", "bunx", "yarn") and len(w) > 1:
+        rest = [x for x in w[1:] if not x.startswith("-")]
+        if rest and _is_playwright(rest[0]):
+            return rest[1:]
+        return None
+    if w[0] in ("npm", "pnpm") and len(w) > 2 and w[1] in ("exec", "dlx", "x"):
+        rest = [x for x in w[2:] if not x.startswith("-") or x == "--"]
+        rest = [x for x in rest if x != "--"]
+        if rest and _is_playwright(rest[0]):
+            return rest[1:]
+    return None
+
+
+def _script_name(words):
+    """(runner, script) for `npm test`, `npm run s`, `pnpm [run] s`, `yarn [run] s`, `bun run s`."""
+    w = [_unq(x) for x in words]
+    if len(w) < 2 or w[0] not in _PM_RUNNERS:
+        return None
+    args = [x for x in w[1:] if not x.startswith("-")]
+    if not args:
+        return None
+    if w[0] == "npm":
+        if args[0] in ("test", "t", "tst"):
+            return "npm", "test"
+        if args[0] in ("run", "run-script", "rum", "urn") and len(args) > 1:
+            return "npm", args[1]
+        return None
+    if w[0] == "bun":
+        return ("bun", args[1]) if args[0] == "run" and len(args) > 1 else None
+    # pnpm / yarn: `run s`, or a bare script name that is not one of their own commands
+    if args[0] == "run" and len(args) > 1:
+        return w[0], args[1]
+    if args[0] in ("install", "i", "add", "remove", "rm", "up", "update", "exec", "dlx", "x",
+                   "list", "ls", "why", "info", "init", "create", "publish", "link", "store",
+                   "config", "set", "audit", "outdated", "prune", "rebuild", "import", "patch"):
+        return None
+    return w[0], args[0]
+
+
+def _package_script(folder, name):
+    try:
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
+            scripts = (json.load(f) or {}).get("scripts") or {}
+        return str(scripts.get(name) or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def browser_work(command, cwd):
+    """The first segment of `command` that starts browser work, or None (ADR's matcher list)."""
+    folder = cwd or os.getcwd()
+    for words, _sub in _shell_segments(_strip_heredocs(command)):
+        w = _head_words(words)
+        if not w:
+            continue
+        head = _unq(w[0])
+        if head in _CD_HEADS:
+            if len(w) > 1:
+                target = os.path.expanduser(_unq(w[1]))
+                folder = target if os.path.isabs(target) else os.path.join(folder, target)
+            continue
+        rest = _pw_call(w)
+        if rest is not None:
+            sub = [x for x in rest if not x.startswith("-")]
+            if sub and sub[0] in _PW_SUBCOMMANDS:
+                return " ".join(w)
+            continue
+        if os.path.basename(head) in _BROWSER_PROGRAMS:
+            return " ".join(w)
+        if head == "node" and len(w) > 2 and _unq(w[1]).replace("\\", "/").endswith("browser.cjs") \
+                and _unq(w[2]) == "open":
+            return " ".join(w)
+        sn = _script_name(w)
+        if sn and "playwright" in _package_script(folder, sn[1]):
+            return " ".join(w)
+    return None
+
+
+def g_windowserver_ports(payload, ctx, segs):
+    """A browser command while WindowServer is at or above the stop threshold (ADR 20261218-221500).
+
+    ⭐ Reads its own switch FIRST, like g_codex_gate: it is still called when disabled (so the log
+    can say what it would have refused), and switched off it must not measure anything."""
+    cfg = ctx.get("cfg") or {}
+    if not ws_enabled(cfg):
+        return None
+    cmd = command_of(payload)
+    what = browser_work(cmd, payload.get("cwd"))
+    if not what:
+        return None
+    level, r = ws_level(ctx["sdir"], cfg, log=ctx.get("log"))
+    if level != "stop":
+        return None
+    n = r["ports"]
+    return _v(DENY, "guard_windowserver_ports",
+              "dispatch gate: REFUSED - this starts browser work (`%s`). %s The command was "
+              "refused; do not retry it by another route." % (what[:80], ws_stop_text(
+                  n, sub_agent=bool(payload.get("agent_id")))),
+              ws_screen("stop", n, ws_thresholds(cfg)[1]))
+
+
 # ⭐ THE TABLE IS THE GUARD LIST. Ordered most-damaging first, and the first verdict wins:
 # one refusal an agent can act on beats four it has to unpick. Deleting an entry disables
 # that guard completely, which is how the checks in Tools/Debug/test_guards.py mutation-test
@@ -1462,6 +1766,8 @@ GUARDS = (
     # 0.91.0: the account question first - a refused call needs no usage verdict.
     ("guard_codex_account", g_codex_account),
     ("codex_gate", g_codex_gate),
+    # 0.93.4: before the relative-cd WARNING - `cd App && npm run test:e2e` is its main shape.
+    ("guard_windowserver_ports", g_windowserver_ports),
     ("guard_relative_cd", g_relative_cd),
 )
 
