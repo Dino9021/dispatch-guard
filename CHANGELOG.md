@@ -33,6 +33,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.93.5
+
+- **WindowServer 到 20 萬時不再擋瀏覽器指令**（擁有者 2026-12-19：「如果 windowserver 問題的主因不是瀏覽器、playwright,
+  我傾向不再限制」、「拿掉擋瀏覽器指令」）。實測：2026-12-18 21:46 到 12-19 03:28 全機漲了 19,721，其中 16 步用瀏覽器的
+  Gemini 工作最多只占 2,731（約 14%）；主要來源是載入 AppKit/PDFKit/Quartz 的命令列工具。15 萬的提醒、20 萬的「全部停下」
+  通知照舊，現在是唯一的機制；`guard_windowserver_ports` 開關只管提醒。另修一個 0.93.4 的漏洞：同一次呼叫若被別的規則擋下，
+  提醒會被吃掉（已記為已告知、卻沒說出去），現在擋下的訊息會帶著提醒。更新時正在跑的工作階段要重開一次。設計記錄：
+  `Memory/tasks/20261218-221500-windowserver-port-gate/amendment-2-owner.md`。
+
 ## 0.93.4
 
 - **用量行上的「API 429」說明不再停在舊的那一次**（擁有者 2026-12-18：「usage 查詢倍 block, 備用的似乎沒有起作用」）。實測：
@@ -4214,6 +4223,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 **The fix:** update to 0.7.0 or later, then open a new session.
 
 ---
+
+## 0.93.5
+
+- **Browser commands are no longer refused at the WindowServer stop threshold** (owner 2026-12-19: 「如果 windowserver
+  問題的主因不是瀏覽器、playwright, 我傾向不再限制」, 「拿掉擋瀏覽器指令」). Measured: from 2026-12-18 21:46 to 12-19 03:28 the
+  machine rose 19 721, of which 16 browser-driven Gemini steps were at most 2 731 (about 14%); the main source is
+  command-line tools that load AppKit/PDFKit/Quartz. The notice at 150 000 and the "everyone stop" order at 200 000
+  stay and are now the whole mechanism; the `guard_windowserver_ports` switch turns the notice only. Also fixes a
+  0.93.4 hole: when another guard refused the same call, the notice was lost (marked as told, never said); the
+  refusal now carries it. Sessions running at the update need one restart. Record:
+  `Memory/tasks/20261218-221500-windowserver-port-gate/amendment-2-owner.md`.
 
 ## 0.93.4
 

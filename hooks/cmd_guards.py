@@ -1445,7 +1445,9 @@ def f_cowork_first(payload, ctx, tool, path, tool_input):
 # 測試」, 「如果到了門檻會通知所有代理停的話，就不要禁止 CE-3 他們用的工具」). macOS ends the whole login
 # session when WindowServer runs out of mach ports, and the count never falls until a logout. So:
 # at `windowserver_ports_warn` every session is told; at `windowserver_ports_stop` every session is
-# told to stop (dispatch_gate.ws_ports_note, on EVERY tool) and browser commands are refused here.
+# told to stop (dispatch_gate.ws_ports_note, on EVERY tool). ⭐ 0.93.5 (Amendment 2, owner 2026-12-19:
+# 「拿掉擋瀏覽器指令」): nothing is refused any more - browser work was a minority of the growth. The
+# switch `guard_windowserver_ports` keeps its name and now switches the notice only.
 # ⛔ FAILS OPEN: not macOS, no WindowServer, `top` failing or printing something unparsable - allow,
 # and log `CMD-ADVISORY(windowserver: …)`. A broken measurement never stops work.
 GUARD_DEFAULTS["guard_windowserver_ports"] = True
@@ -1602,9 +1604,8 @@ def ws_stop_text(n, sub_agent=False):
 
 def ws_warn_text(n, stop):
     return ("dispatch-guard: WindowServer is at %d of ~%d mach ports, and the count only falls at a "
-            "logout. Nothing is refused yet; at %d every session is told to stop and browser "
-            "commands are refused. Start no new browser test run or batch of image/PDF tools "
-            "that you can avoid." % (n, WS_LIMIT, stop))
+            "logout. At %d every session is told to stop. Start no new batch you can avoid." %
+            (n, WS_LIMIT, stop))
 
 
 def ws_screen(level, n, stop):
@@ -1613,133 +1614,6 @@ def ws_screen(level, n, stop):
                 "back in to reset it." % (n, WS_LIMIT))
     return ("dispatch-guard: WindowServer at %d ports (limit ~%d) - at %d work stops; log out and "
             "back in to reset it." % (n, WS_LIMIT, stop))
-
-
-# ⭐ WHICH COMMANDS ARE "BROWSER WORK" (ADR, "Which commands are refused"). Matched on the command
-# WORD of each segment, after heredoc bodies are dropped - never a substring anywhere in the line.
-_PW_SUBCOMMANDS = frozenset(("test", "codegen", "open", "screenshot", "pdf", "cr", "ff", "wk"))
-_PW_PATHS = ("/playwright", "/playwright/cli.js", "@playwright/test/cli.js")
-_BROWSER_PROGRAMS = frozenset(("chrome-headless-shell", "puppeteer"))
-_PM_RUNNERS = frozenset(("npm", "pnpm", "yarn", "bun"))
-
-
-def _unq(word):
-    return str(word or "").strip("\"'")
-
-
-def _is_playwright(word):
-    w = _unq(word).replace("\\", "/")
-    return w == "playwright" or any(w.endswith(p) for p in _PW_PATHS)
-
-
-def _pw_call(words):
-    """The words after the playwright program, or None when this segment does not run playwright."""
-    w = [_unq(x) for x in words]
-    if not w:
-        return None
-    if w[0] == "node" and len(w) > 1 and _is_playwright(w[1]):
-        return w[2:]
-    if _is_playwright(w[0]):
-        return w[1:]
-    if w[0] in ("npx", "bunx", "yarn") and len(w) > 1:
-        rest = [x for x in w[1:] if not x.startswith("-")]
-        if rest and _is_playwright(rest[0]):
-            return rest[1:]
-        return None
-    if w[0] in ("npm", "pnpm") and len(w) > 2 and w[1] in ("exec", "dlx", "x"):
-        rest = [x for x in w[2:] if not x.startswith("-") or x == "--"]
-        rest = [x for x in rest if x != "--"]
-        if rest and _is_playwright(rest[0]):
-            return rest[1:]
-    return None
-
-
-def _script_name(words):
-    """(runner, script) for `npm test`, `npm run s`, `pnpm [run] s`, `yarn [run] s`, `bun run s`."""
-    w = [_unq(x) for x in words]
-    if len(w) < 2 or w[0] not in _PM_RUNNERS:
-        return None
-    args = [x for x in w[1:] if not x.startswith("-")]
-    if not args:
-        return None
-    if w[0] == "npm":
-        if args[0] in ("test", "t", "tst"):
-            return "npm", "test"
-        if args[0] in ("run", "run-script", "rum", "urn") and len(args) > 1:
-            return "npm", args[1]
-        return None
-    if w[0] == "bun":
-        return ("bun", args[1]) if args[0] == "run" and len(args) > 1 else None
-    # pnpm / yarn: `run s`, or a bare script name that is not one of their own commands
-    if args[0] == "run" and len(args) > 1:
-        return w[0], args[1]
-    if args[0] in ("install", "i", "add", "remove", "rm", "up", "update", "exec", "dlx", "x",
-                   "list", "ls", "why", "info", "init", "create", "publish", "link", "store",
-                   "config", "set", "audit", "outdated", "prune", "rebuild", "import", "patch"):
-        return None
-    return w[0], args[0]
-
-
-def _package_script(folder, name):
-    try:
-        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
-            scripts = (json.load(f) or {}).get("scripts") or {}
-        return str(scripts.get(name) or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
-
-
-def browser_work(command, cwd):
-    """The first segment of `command` that starts browser work, or None (ADR's matcher list)."""
-    folder = cwd or os.getcwd()
-    for words, _sub in _shell_segments(_strip_heredocs(command)):
-        w = _head_words(words)
-        if not w:
-            continue
-        head = _unq(w[0])
-        if head in _CD_HEADS:
-            if len(w) > 1:
-                target = os.path.expanduser(_unq(w[1]))
-                folder = target if os.path.isabs(target) else os.path.join(folder, target)
-            continue
-        rest = _pw_call(w)
-        if rest is not None:
-            sub = [x for x in rest if not x.startswith("-")]
-            if sub and sub[0] in _PW_SUBCOMMANDS:
-                return " ".join(w)
-            continue
-        if os.path.basename(head) in _BROWSER_PROGRAMS:
-            return " ".join(w)
-        if head == "node" and len(w) > 2 and _unq(w[1]).replace("\\", "/").endswith("browser.cjs") \
-                and _unq(w[2]) == "open":
-            return " ".join(w)
-        sn = _script_name(w)
-        if sn and "playwright" in _package_script(folder, sn[1]):
-            return " ".join(w)
-    return None
-
-
-def g_windowserver_ports(payload, ctx, segs):
-    """A browser command while WindowServer is at or above the stop threshold (ADR 20261218-221500).
-
-    ⭐ Reads its own switch FIRST, like g_codex_gate: it is still called when disabled (so the log
-    can say what it would have refused), and switched off it must not measure anything."""
-    cfg = ctx.get("cfg") or {}
-    if not ws_enabled(cfg):
-        return None
-    cmd = command_of(payload)
-    what = browser_work(cmd, payload.get("cwd"))
-    if not what:
-        return None
-    level, r = ws_level(ctx["sdir"], cfg, log=ctx.get("log"))
-    if level != "stop":
-        return None
-    n = r["ports"]
-    return _v(DENY, "guard_windowserver_ports",
-              "dispatch gate: REFUSED - this starts browser work (`%s`). %s The command was "
-              "refused; do not retry it by another route." % (what[:80], ws_stop_text(
-                  n, sub_agent=bool(payload.get("agent_id")))),
-              ws_screen("stop", n, ws_thresholds(cfg)[1]))
 
 
 # ⭐ THE TABLE IS THE GUARD LIST. Ordered most-damaging first, and the first verdict wins:
@@ -1766,8 +1640,6 @@ GUARDS = (
     # 0.91.0: the account question first - a refused call needs no usage verdict.
     ("guard_codex_account", g_codex_account),
     ("codex_gate", g_codex_gate),
-    # 0.93.4: before the relative-cd WARNING - `cd App && npm run test:e2e` is its main shape.
-    ("guard_windowserver_ports", g_windowserver_ports),
     ("guard_relative_cd", g_relative_cd),
 )
 

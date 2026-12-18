@@ -1538,6 +1538,11 @@ def model_note(cfg, sdir, avail=None):
                model_pricing.age_line(doc), where, warn))
 
 
+def with_ws(reason, ws_text):
+    """A refusal's text with the WindowServer notice of the same call appended (0.93.5, N5)."""
+    return "\n\n".join(t for t in (reason, ws_text) if t)
+
+
 def deny(event, reason, systemMessage=None):
     """Refuse the tool call. ⭐ Optionally say so on the USER's screen as well.
 
@@ -2196,7 +2201,9 @@ def ws_ports_note(payload, root, sdir, cfg, prompt=False, now=None):
     prompt and a usage-resume wake both arrive that way and must not start work unwarned.
     ⚠ The screen line is once per session (never for a sub-agent), and never consumed by an Agent
     call, whose emission path carries no screen line.
-    ⛔ Never a permission decision; the refusal of browser commands is cmd_guards' job.
+    ⛔ Never a permission decision. 0.93.5 (Amendment 2): nothing is refused at either level any more;
+    this notice is the whole of the gate, so a refusal by ANOTHER guard on the same call must carry it
+    (main(), `ws_text` - review of Amendment 2, N5).
     """
     level, r = cmd_guards.ws_level(sdir, cfg, log=lambda m: log(root, m), now=now)
     if not level:
@@ -6228,6 +6235,7 @@ def main():
     # it. ⚠ It never carries a permission decision; see context_note().
     wind = None
     post_screen = None
+    ws_text = None
     if event == "PreToolUse":
         try:
             wind = wind_down_note(payload, root, sdir, cfg)
@@ -6255,7 +6263,10 @@ def main():
                 if v and v["kind"] == cmd_guards.DENY:
                     # ⚠ A refusal already tells the agent to stop; adding the wind-down to it
                     # would be two instructions in one breath. The refusal wins.
-                    return deny(event, v["model"], systemMessage=v["screen"])
+                    # ⭐ 0.93.5: but the WindowServer notice was already marked as told this call,
+                    # so it rides with the refusal or it is lost (Amendment 2 review, N5).
+                    return deny(event, with_ws(v["model"], ws_text),
+                                systemMessage=join_screen(v["screen"], post_screen))
                 if v:
                     # A warning: text for the model, a line for the person, and NO permission
                     # decision - see context_note() for why "allow" would be a free pass.
@@ -6299,7 +6310,8 @@ def main():
         try:
             v = cmd_guards.check_file_tool(payload, guard_ctx(root, sdir, sid, cfg))
             if v and v["kind"] == cmd_guards.DENY:
-                return deny(event, v["model"], systemMessage=v["screen"])
+                return deny(event, with_ws(v["model"], ws_text),
+                            systemMessage=join_screen(v["screen"], post_screen))
             if v:
                 return pre_finish(event, payload, root, sdir, cfg, v["model"], wind,
                                   systemMessage=join_screen(v["screen"], post_screen))

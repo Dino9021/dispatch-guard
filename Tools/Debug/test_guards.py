@@ -2164,8 +2164,10 @@ def case_windowserver_ports(gate, sdir, root):
     """⭐ 0.93.4, ADR Memory/tasks/20261218-221500-windowserver-port-gate: WindowServer's mach ports.
 
     Every tool hears the notice (not only shell tools - review-2 R2-1), once per session + agent +
-    pid + level; a prompt at the stop level hears it every time; browser commands are refused at
-    the stop level and nothing else is; every measurement failure allows and logs.
+    pid + level; a prompt at the stop level hears it every time; every measurement failure allows
+    and logs. ⭐ 0.93.5 (Amendment 2, owner 2026-12-19): NOTHING is refused at either level - a
+    browser command at the stop level is allowed and carries the notice - and a refusal by another
+    guard on the same call carries the notice too (Amendment 2 review, N5).
     ⚠ The runner is FAKE: nothing here runs pgrep or top, and the real machine's count never leaks in.
     """
     cg = gate.cmd_guards
@@ -2232,7 +2234,7 @@ def case_windowserver_ports(gate, sdir, root):
         # --- warn at 150 000: a Read hears it, once
         at(150000)
         r = tool_call(sid, "Read")
-        assert "WindowServer is at 150000" in note(r) and "Nothing is refused" in note(r), r
+        assert "WindowServer is at 150000" in note(r) and "At 200000 every session" in note(r), r
         assert decision(r) is None, "the notice carried a permission decision: %r" % (r,)
         assert "WindowServer at 150000" in screen(r), r
         assert "WindowServer" not in note(tool_call(sid, "Read")), "warned twice at one level"
@@ -2293,77 +2295,36 @@ def case_windowserver_ports(gate, sdir, root):
         assert "WindowServer" in json.dumps(run_gate(gate, up5)), "warn not said at a prompt"
         assert "WindowServer" not in json.dumps(run_gate(gate, up5)), "warn repeated at a prompt"
 
-        # --- the refusal: browser commands at the stop level; lookalikes and other tools pass
-        at(200000)
+        # --- 0.93.5: nothing is refused at the stop level - browser commands included - and the
+        # first call of a session carries the stop order
+        at(250000)
         sid6 = "s-ws6"
         stamp_session(gate, sdir, sid6)
         load_skills(gate, root, sid6, "dispatch-guard:cowork")
         app = os.path.join(root, "App")
         os.makedirs(app, exist_ok=True)
         write_text(os.path.join(app, "package.json"), json.dumps({"scripts": {
-            "test:e2e": "playwright test --project=chromium", "lint": "eslint ."}}))
-        write_text(os.path.join(root, "package.json"), json.dumps({"scripts": {
-            "test": "npx playwright test"}}))
-        refused = [
-            "npx playwright test",
-            "playwright test tests/a.spec.ts",
-            "npx --yes playwright test",
-            "pnpm exec playwright test",
-            "yarn playwright codegen https://example.com",
-            "bunx playwright screenshot https://example.com out.png",
-            "node node_modules/@playwright/test/cli.js test",
-            "./node_modules/.bin/playwright test",
-            "cd App && npm run test:e2e",
-            "cd App && pnpm test:e2e",
-            "npm test",
-            "node /x/skills/browser/tools/browser.cjs open --kind A --role G1",
-            "chrome-headless-shell --headless",
-            "timeout 600 npx playwright test",
-            "FOO=1 npx playwright test",
-        ]
-        allowed = [
-            "npx playwright install chromium",
-            "npx playwright show-report",
-            "cat test:e2e.log",
-            'grep "playwright test" notes.md',
-            "npm i -D @playwright/test",
-            "npm install",
-            "pkill -f chrome-headless-shell",
-            "pgrep -f playwright",
-            "node /x/browser.cjs label 9401 --role G1 --url-part open.ai",
-            "node /x/browser.cjs release 9401 --role G1",
-            "cd App && npm run lint",
-            "git log --grep playwright",
-            "cat <<'EOF' > n.md\nnpx playwright test\nEOF",
-            "python3 tools/figcrop.py page1.pdf",
-        ]
-        for c in refused:
+            "test:e2e": "playwright test --project=chromium"}}))
+        browser_cmds = ["npx playwright test", "cd App && npm run test:e2e",
+                        "node /x/skills/browser/tools/browser.cjs open --kind A --role G1",
+                        "chrome-headless-shell --headless"]
+        r = run_gate(gate, bash(root, browser_cmds[0], sid=sid6))
+        assert decision(r) != "deny", "a browser command was refused at the stop level: %r" % (r,)
+        assert "owner's standing order to stop" in note(r), "no stop order on the call: %r" % (r,)
+        for c in browser_cmds[1:]:
             r = run_gate(gate, bash(root, c, sid=sid6))
-            assert decision(r) == "deny", "not refused at the stop level: %r -> %r" % (c, r)
-            assert "do not retry it by another route" in reason(r), reason(r)
-        for c in allowed:
-            r = run_gate(gate, bash(root, c, sid=sid6))
-            assert decision(r) != "deny", "a lookalike was refused: %r -> %r" % (c, reason(r))
-        # ... at the warn level nothing is refused
-        at(199999)
-        for c in refused[:3]:
-            assert decision(run_gate(gate, bash(root, c, sid=sid6))) != "deny", "refused below stop: " + c
+            assert decision(r) != "deny", "refused at the stop level: %r -> %r" % (c, reason(r))
+        assert not [g for g in cg.GUARDS if g[0] == "guard_windowserver_ports"], (
+            "the 0.93.4 refusal row is back in GUARDS")
 
-        # --- the relative-cd case is refused, not merely warned: the guard sits before relative_cd
-        at(200000)
-        r = run_gate(gate, bash(root, "cd App && npm run test:e2e", sid=sid6))
-        assert decision(r) == "deny", r
-
-        # --- mutation: remove the guard row, the refusal must go
-        row = [g for g in cg.GUARDS if g[0] == "guard_windowserver_ports"]
-        assert len(row) == 1
-        kept = cg.GUARDS
-        cg.GUARDS = tuple(g for g in kept if g[0] != "guard_windowserver_ports")
-        try:
-            assert decision(run_gate(gate, bash(root, "npx playwright test", sid=sid6))) != "deny", (
-                "the refusal survived removing its guard - the case tested something else")
-        finally:
-            cg.GUARDS = kept
+        # --- N5: another guard's refusal on the call that is told carries the notice, or it is lost
+        sid8 = "s-ws8"
+        stamp_session(gate, sdir, sid8)
+        load_skills(gate, root, sid8, "dispatch-guard:cowork")
+        r = run_gate(gate, bash(root, "git add -A", sid=sid8))
+        assert decision(r) == "deny", "the add-all guard did not refuse - the case tests nothing: %r" % (r,)
+        assert "owner's standing order to stop" in reason(r), "the refusal swallowed the stop order: %r" % (r,)
+        assert "WindowServer at 250000" in screen(r), "the refusal swallowed the screen line: %r" % (r,)
 
         # --- fail open: every failure kind allows and logs
         def fails(**kw):
@@ -2421,17 +2382,20 @@ def case_windowserver_ports(gate, sdir, root):
             assert decision(r) != "deny", r
         assert "top" not in calls, "the switch was off and top still ran: %r" % (calls,)
 
-        # --- thresholds from config
+        # --- thresholds from config: the stop order at 120 000 when stop is set to 110 000
         at(120000)
+        sid9 = "s-ws9"
+        stamp_session(gate, sdir, sid9)
         with project_cfg(root, windowserver_ports_warn=100000, windowserver_ports_stop=110000):
-            assert decision(run_gate(gate, bash(root, "npx playwright test", sid=sid6))) == "deny"
+            r = tool_call(sid9, "Read")
+            assert "owner's standing order to stop" in note(r), "config thresholds not used: %r" % (r,)
         assert cg.ws_thresholds({"windowserver_ports_warn": "x", "windowserver_ports_stop": -1}) == (
             150000, 200000)
     finally:
         cg.WS_PLATFORM, cg.WS_RUN, cg._pid_alive = saved
         if os.path.exists(cache):
             os.remove(cache)
-    print("ok - WindowServer ports: every tool told, once per agent and pid; browser commands refused")
+    print("ok - WindowServer ports: every tool told, once per agent and pid; nothing refused; refusals carry it")
 
 
 def case_session_cwd_is_recorded(gate, sdir, root):
