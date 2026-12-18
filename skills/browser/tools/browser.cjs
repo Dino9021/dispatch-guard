@@ -804,11 +804,19 @@ async function cmdWindow(port, a, minimize) {
     if (r.result) ids.add(r.result.windowId);
   }
   if (!ids.size) refuse(e.kind + e.port + ' has no window with a page in it.');
-  // Chrome will not go from minimized straight to maximized: normal first, then an M browser is maximized again.
-  const steps = minimize ? ['minimized'] : (e.kind === 'M' ? ['normal', 'maximized'] : ['normal']);
+  // Restore = back to its own window size, never maximized: owner 2026-12-19 「剛剛有還原到視窗尺寸再縮小，你後來把它放到最大
+  // 這樣反而不好」 (0.93.6 maximized an M browser after "normal").
+  const steps = minimize ? ['minimized'] : ['normal'];
   for (const windowId of ids) {
     for (const windowState of steps) {
-      const r = await cdp(e.ws, 'Browser.setWindowBounds', { windowId, bounds: { windowState } });
+      // A refused step is retried for up to 3 s before it counts: on macOS a window state lands a moment later
+      // (measured 2026-12-19, M9400: a step sent right after "normal" was refused as still minimized).
+      let r;
+      for (let i = 0; i < 10; i++) {
+        r = await cdp(e.ws, 'Browser.setWindowBounds', { windowId, bounds: { windowState } });
+        if (!r.error) break;
+        await sleep(300);
+      }
       if (r.error) refuse('Chrome refused ' + windowState + ' for window ' + windowId + ': ' + r.error.message);
     }
   }

@@ -33,6 +33,21 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.94.0
+
+- **第三個用量來源：請一個登入 claude.ai 的瀏覽器代為讀取**（擁有者 2026-12-19：「沒有要放棄」、「用量改成請瀏覽器代為查詢」、
+  「接受第 4 版，開始寫用量網頁讀取的程式」）。用量伺服器擋住、Claude Code 的 `/usage` 也拿不到數字時，外掛請一個專用的瀏覽器在
+  自己的分頁裡查 claude.ai 的用量。每次都確認瀏覽器登入的帳號和組織跟 Claude Code 的一樣，答案的時間（`as_of`）比現有紀錄新才
+  存；外掛不複製任何 cookie。這個瀏覽器只給讀取用、平時縮到最小，每 25-35 分鐘隨機重新整理一次；分頁名稱是
+  「dispatch-guard 用量 usage」。不會自動設定：伺服器擋了 30 分鐘以上時，助理會在你下指令時問一次，並說清楚風險（瀏覽器開著時，
+  這台電腦上任何程式都能透過它的除錯埠以你的身分操作 claude.ai）。`web_usage.py --setup|--later|--never|--status`；
+  config `"web_usage": "off"` 關掉。ADR `Memory/tasks/20261219-032624-usage-web-cookie/`。
+- **瀏覽器工具 `restore` 只還原成原本的視窗大小，不再放到最大**（擁有者 2026-12-19：「剛剛有還原到視窗尺寸再縮小，你後來把它
+  放到最大這樣反而不好」）。0.93.6 會先還原再放到最大；在 macOS 上那一步還會因為視窗狀態稍晚才生效而被 Chrome 拒絕（M9400 實測），
+  被拒絕的步驟現在會在 3 秒內重試。
+
+---
+
 ## 0.93.6
 
 - **「一次加入所有檔案」的規則不再誤擋 heredoc 內文**（擁有者 2026-12-19：「修掉 add-all 誤擋 heredoc 的問題」）。
@@ -4234,6 +4249,23 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.94.0
+
+- **A third usage source: a browser signed in to claude.ai reads the figure** (owner 2026-12-19: 「沒有要放棄」,
+  「用量改成請瀏覽器代為查詢」, 「接受第 4 版，開始寫用量網頁讀取的程式」). When the usage server refuses us and Claude Code's
+  `/usage` gives nothing either, one dedicated browser makes the claude.ai usage request in its own tab. Every read checks
+  that its signed-in account and org equal Claude Code's, and stores the figure only when its `as_of` is newer than the
+  stored record; the plugin copies no cookie. The browser is the reader's alone, kept minimized, reloaded every 25-35
+  minutes at random; its tab is named "dispatch-guard 用量 usage". Never set up by itself: after 30 minutes of refusals
+  the agent asks once, at an owner's prompt, stating the exposure (while that browser is open, any program on the
+  computer can use its debugging port to act as the user on claude.ai). `web_usage.py --setup|--later|--never|--status`;
+  config `"web_usage": "off"` turns it off. ADR `Memory/tasks/20261219-032624-usage-web-cookie/`.
+- **Browser tool `restore` brings a window back at its own size, never maximized** (owner 2026-12-19: 「剛剛有還原到
+  視窗尺寸再縮小，你後來把它放到最大這樣反而不好」). 0.93.6 maximized an M browser after restoring it; on macOS that step was
+  also refused because the window state lands a moment later (measured on M9400). A refused step is now retried for 3 s.
 
 ---
 

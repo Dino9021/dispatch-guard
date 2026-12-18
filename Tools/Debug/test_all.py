@@ -43,6 +43,8 @@ CHECKS = [
     ("watcher move",  [os.path.join(DEBUG_DIR, "test_watcher_move.py")]),
     # ⚠ 0.89.0: the CLI /usage fallback - a FAKE program, a monkeypatched fetch; no real claude, no HTTP.
     ("cli usage",     [os.path.join(DEBUG_DIR, "test_cli_usage.py")]),
+    # 0.94.0: the claude.ai web usage reader (ADR Memory/tasks/20261219-032624-usage-web-cookie).
+    ("web usage",     [os.path.join(DEBUG_DIR, "test_web_usage.py")]),
     # ⚠ 0.91.0: CodexSwitch in the plugin - a fake registry and a fake codex; no login, no real account.
     ("codexswitch",   [os.path.join(DEBUG_DIR, "test_codexswitch.py")]),
     # ⚠ 0.92.0: session takeover on SYNTHETIC transcripts; no real transcript is read.
@@ -121,6 +123,10 @@ CHECKS = [
 # ⚠ Per check, not for the whole run. The slowest of these takes seconds; anything near this
 # is a hang, and a hang has to become a legible FAILURE. See the call site.
 CHECK_TIMEOUT = 180
+# ⚠ WIN review of 0.94.0: the checks that start real headless Chrome get longer. On the Windows Server machine a
+# cold Chrome start took 0.5-11.5 s (measured 2026-12-19), and `browser` passed alone in 183 s - a timeout there
+# was slowness, not a hang. Everything else keeps 180 s.
+SLOW_CHECKS = {"browser": 420, "browser tabs": 300, "web usage": 300}
 
 
 def _resume_tasks():
@@ -214,7 +220,7 @@ def main():
                                # ⚠ AND A CEILING, so the next hang is a FAILURE rather than a
                                # wait. A check that never returns is worse than one that fails:
                                # the exit code never arrives, so nothing reports anything.
-                               timeout=CHECK_TIMEOUT,
+                               timeout=SLOW_CHECKS.get(name, CHECK_TIMEOUT),
                                # ⚠ The child prints ⭐ and ⛔; a legacy console codepage would
                                # raise UnicodeDecodeError here rather than in the child.
                                encoding="utf-8", errors="replace",
@@ -227,7 +233,7 @@ def main():
         except subprocess.TimeoutExpired as exc:
             r = subprocess.CompletedProcess(
                 argv, 1, stdout=(exc.stdout or ""),
-                stderr="TIMED OUT after %ds - the check never returned.\n" % CHECK_TIMEOUT)
+                stderr="TIMED OUT after %ds - the check never returned.\n" % SLOW_CHECKS.get(name, CHECK_TIMEOUT))
             ok = False
         print("%-16s %s" % (name, "PASS" if ok else "FAIL"))
         if not ok:

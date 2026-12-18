@@ -455,6 +455,11 @@ python install.py --check    # 只看它會做什麼，不會動任何東西
 （`CLI /usage via ...`）。一個 Claude Code 程式都沒有時，VS Code 的用量監看程式會問一次要不要安裝 CLI。
 `DISPATCH_GUARD_CLI_FALLBACK=0` 可以關掉。
 
+⭐ **第三個來源：登入 claude.ai 的瀏覽器（0.94.0）。** 前兩個都拿不到數字時，一個專用、縮到最小的瀏覽器在自己的分頁
+（名稱「dispatch-guard 用量 usage」）裡查 claude.ai 的用量；每次都確認帳號和組織跟 Claude Code 相同，答案的 `as_of`
+比現有紀錄新才存，外掛不複製 cookie。只在擁有者同意後設定：伺服器擋了 30 分鐘以上，助理會在擁有者下指令時問一次。
+`bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` 看狀態；config `"web_usage": "off"` 關掉。紀錄在 `fetch.log`（`WEB ...`）。
+
 ⭐ **所以「沒有狀態列、也沒有 `--watch`」不代表煞車瞎掉。** gate 自己 fork 刷新 ——
 見上面〈狀態列現在是選配〉。那兩樣是給**人**看的，不是維持數字新鮮的東西。
 
@@ -2378,6 +2383,13 @@ at most once every 5 minutes: the VS Code extension's bundled program first, the
 time is when Claude Code fetched that answer; nothing is stored when that cannot be verified. Logged in
 `fetch.log` (`CLI /usage via ...`). With no Claude Code program at all, the VS Code usage watcher asks once
 whether to install the CLI. `DISPATCH_GUARD_CLI_FALLBACK=0` turns it off.
+
+⭐ **A third source: a browser signed in to claude.ai (0.94.0).** When both give nothing, one dedicated, minimized
+browser makes the claude.ai usage request in its own tab (named "dispatch-guard 用量 usage"). Every read checks that
+the account and org equal Claude Code's, and the figure is stored only when its `as_of` is newer than the stored
+record; the plugin copies no cookie. Set up only with the owner's yes: after 30 minutes of refusals the agent asks
+once, at an owner's prompt. `bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` shows it; config
+`"web_usage": "off"` turns it off. Logged in `fetch.log` (`WEB ...`).
 
 ⭐ **No statusline and no `--watch` running? The brake still works.** The dispatch gate forks
 its own refresh when the numbers go stale — see "The statusline is optional now" above. Those two

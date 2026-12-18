@@ -60,7 +60,7 @@ $B run 9401 --role G1 my-script.cjs [args]                   # drive it (below)
 $B release 9401 --role G1
 $B close 9455 --role G1                                      # A only
 $B minimize 9401 --role G1                                   # every window of it (rule 9)
-$B restore 9401 --role G1                                    # only while the owner must act; may come forward
+$B restore 9401 --role G1                                    # its own size, only while the owner must act; may come forward
 $B doctor                                                    # Node, Chrome, playwright-core, ports, warnings
 $B unlock                                                    # only when a refusal tells you to
 ```

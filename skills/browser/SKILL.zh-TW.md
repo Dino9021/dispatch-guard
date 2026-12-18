@@ -58,7 +58,7 @@ $B run 9401 --role G1 my-script.cjs [參數]                   # 操作它（見
 $B release 9401 --role G1
 $B close 9455 --role G1                                      # 只限 A
 $B minimize 9401 --role G1                                   # 縮小它的每個視窗（第 9 條）
-$B restore 9401 --role G1                                    # 只在擁有者要操作時；視窗可能跳到前面
+$B restore 9401 --role G1                                    # 回到原本大小，只在擁有者要操作時；視窗可能跳到前面
 $B doctor                                                    # Node、Chrome、playwright-core、port、警告
 $B unlock                                                    # 只有拒絕訊息叫你跑時才跑
 ```

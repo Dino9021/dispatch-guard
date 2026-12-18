@@ -5504,6 +5504,39 @@ def _read_state(path):
         return ""
 
 
+def owner_prompt(payload, sdir, sid):
+    """True for a prompt the OWNER typed in an attended, not unattended-declared session - the test claude-mem's question
+    has used since 0.93.2, shared with the web usage question (0.94.0)."""
+    if not (sid and attended() and not payload.get("agent_id")):
+        return False
+    if os.path.exists(state_path(sdir, sid, "unattended-declared")):
+        return False
+    text = payload.get("prompt")
+    if not isinstance(text, str) or not text.strip():
+        return False
+    origin = payload.get("origin")
+    if isinstance(origin, dict) and origin.get("kind") == "peer":
+        return False
+    if not _PEER_BLOCK.sub("", text).strip():
+        return False
+    head = text.lstrip()
+    return not (head.startswith("<task-notification") or head.startswith(WAKE_MARK))
+
+
+def web_usage_prompt(payload, root, sdir, sid):
+    """(context, screen) for the web usage setup question (0.94.0, ADR 20261219-032624-usage-web-cookie), or ("", "").
+    Asked at an owner's prompt only, never automatic; web_usage.should_ask() decides whether this machine asks now."""
+    if not owner_prompt(payload, sdir, sid):
+        return "", ""
+    import web_usage
+    rec = usage.read_json(usage.config(sdir)["token_usage_file"], None)
+    ts = rec.get("ts") if isinstance(rec, dict) else None
+    ctx, screen, line = web_usage.prompt_notice(sdir, sid, state_path(sdir, sid, web_usage.SEEN), ts)
+    if line:
+        log(root, line)
+    return ctx, screen
+
+
 def claude_mem_prompt(payload, root, sdir, cfg, sid):
     """(context, screen) for claude-mem's threshold question, or ("", "") (0.93.2, ADR 20261216-020000 Amendment 1).
 
@@ -5512,20 +5545,7 @@ def claude_mem_prompt(payload, root, sdir, cfg, sid):
     Apo-A1's agent skipped the 0.93.0 question by remembering a declaration the gate had already ended), and not a peer's
     message, a task notification or a gate wake prompt. claude_mem_check.prompt_notice() then decides once per session.
     """
-    if not (sid and attended() and not payload.get("agent_id") and cfg.get("claude_mem_notice", True)):
-        return "", ""
-    if os.path.exists(state_path(sdir, sid, "unattended-declared")):
-        return "", ""
-    text = payload.get("prompt")
-    if not isinstance(text, str) or not text.strip():
-        return "", ""
-    origin = payload.get("origin")
-    if isinstance(origin, dict) and origin.get("kind") == "peer":
-        return "", ""
-    if not _PEER_BLOCK.sub("", text).strip():
-        return "", ""
-    head = text.lstrip()
-    if head.startswith("<task-notification") or head.startswith(WAKE_MARK):
+    if not (cfg.get("claude_mem_notice", True) and owner_prompt(payload, sdir, sid)):
         return "", ""
     import claude_mem_check
     started = None
@@ -5612,6 +5632,14 @@ def on_user_prompt(payload, root, sdir, cfg):
             # Always on its own line: every branch prints `for_screen(note) + ws` (then strips), so a
             # bare cm_screen was glued onto a stand-down or wall-hit note (MAC review of 0.93.2).
             ws = ws + "\n" + cm_screen
+        try:
+            wu_ctx, wu_screen = web_usage_prompt(payload, root, sdir, sid)
+        except Exception as exc:
+            log(root, "WEB-USAGE-PROMPT-FAILED %r" % (exc,))
+            wu_ctx = wu_screen = ""
+        if wu_ctx:
+            wk += wu_ctx
+            ws = ws + "\n" + wu_screen
     if v["verdict"] not in ("PACE", "STOP"):
         # ⭐ THE RELAXED BANDS ARM HERE TOO (0.68, owner 2026-10-01 「要加」): a GO that is only a
         # relaxed PACE/STOP is a closing window. No acknowledgement line - it is not a wind-down -

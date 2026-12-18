@@ -1424,6 +1424,15 @@ def _cli_fallback(sdir, cfg, prev, ok=None):
             cli_usage.maybe_start(sdir, cfg, prev, os.path.abspath(__file__))
     except Exception:
         pass
+    # ⭐ 0.94.0: the third source - a signed-in browser reads claude.ai's figure (hooks/web_usage.py, ADR
+    # 20261219-032624-usage-web-cookie). Its OWN spacing, not gated on the CLI child: the CLI slows to hourly in
+    # exactly the long-429 case this is for. Nothing happens until the owner has set a reader up.
+    if ok is not True:
+        try:
+            import web_usage
+            web_usage.maybe_start(sdir, cfg, prev, os.path.abspath(__file__))
+        except Exception:
+            pass
 
 
 def _log_fetch(sdir, reason):
@@ -3849,6 +3858,13 @@ def watch(sdir, cfg, argv):
             # ⚠ No catch-up on resume: this simply starts calling ensure_fresh() again,
             # and that honours fetch_seconds, so waking costs one call and not a burst.
             may_fetch, idle_note = should_fetch(sdir, cfg)
+            # ⭐ 0.94.0: the web reader's keep-alive and setup finish (owner: 「25-35 分鐘隨機等待 refresh 一次」, with no
+            # idle condition - ADR N7). Detached children; never waits, never raises.
+            try:
+                import web_usage
+                web_usage.tick(sdir, cfg, os.path.abspath(__file__))
+            except Exception:
+                pass
             if may_fetch:
                 data, reason = ensure_fresh(sdir, cfg)  # in memory; no re-read
             else:
@@ -3877,6 +3893,8 @@ def watch(sdir, cfg, argv):
                     note = "%s; %s" % (note, blocked) if note else blocked
                     if data.get("source") == "cli":
                         note += "; figures via /usage"
+                    elif data.get("source") == "web":
+                        note += "; figures via claude.ai"
             else:
                 blocked = None
             # ⛔ 0.90.1: OLD DATA hides the numbers and earns 🚫 - not the 429 itself. Measured 2026-12-12 13:36: the API
@@ -6097,6 +6115,15 @@ def main():
         # ⭐ 0.89.0: the detached child _cli_fallback() starts - one run of Claude Code's /usage.
         import cli_usage
         cli_usage.run(sdir, cfg, sys.modules[__name__])
+        return 0
+    if "--web-usage" in argv:
+        # ⭐ 0.94.0: the detached child web_usage.maybe_start() starts - one read through the reader browser.
+        import web_usage
+        web_usage.run(sdir, cfg, sys.modules[__name__])
+        return 0
+    if "--web-reload" in argv:
+        import web_usage
+        web_usage.reload_run(sdir)
         return 0
     if "--statusline" in argv:
         return collect(sdir, cfg)
