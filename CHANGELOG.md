@@ -33,6 +33,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.95.3
+
+- **browser skill 第 10 條：Playwright 啟動 Chromium 一律開沙箱**（擁有者 2026-12-20：「把 Playwright 一律開沙箱寫進 browser
+  skill」）。Playwright 預設用 `--no-sandbox` 啟動 Chromium；在 macOS 上，沒有沙箱的分頁程序一收到滑鼠事件就連上 WindowServer，
+  程序結束後連接埠不還，每個測試約漏 1 個。2026-12-19 在 macOS 27.3 實測：設定 `launchOptions: { chromiumSandbox: true }` 後每個
+  測試約 0 個，某個專案的 196 個測試全部通過（2.0 → 0.35）；每啟動一次瀏覽器仍約 2 個（關沙箱時約 4 個）。只改文件（英文、中文）。
+
+---
+
 ## 0.95.2
 
 - **讀用量瀏覽器的分頁不見時，「重新整理保持登入」會自己補開一個分頁**（擁有者 2026-12-19 選「甲 修程式並清分頁」）。實測
@@ -4290,6 +4299,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.95.3
+
+- **browser skill rule 10: Playwright always launches Chromium with its sandbox on** (owner 2026-12-20: 「把 Playwright
+  一律開沙箱寫進 browser skill」). Playwright launches Chromium with `--no-sandbox` by default; on macOS an unsandboxed
+  renderer that receives a mouse event connects to WindowServer and keeps the port after it exits - about one per test.
+  Measured 2026-12-19 on macOS 27.3: with `launchOptions: { chromiumSandbox: true }` about 0 per test, and one project's
+  196 tests all passed (2.0 -> 0.35); a browser launch still costs about 2 (about 4 without the sandbox). Docs
+  only (en + zh).
 
 ---
 

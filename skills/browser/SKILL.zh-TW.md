@@ -43,6 +43,12 @@
    await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
    ```
    只有擁有者必須操作時（登入、人機驗證）才還原（`$B restore <埠號> --role <你的角色>`），做完再縮回去。Playwright 測試：用無視窗模式（Playwright 的預設）；一定要有視窗的，同樣縮到最小。
+10. **Playwright 啟動 Chromium 一律開沙箱**（擁有者 2026-12-20：「把 Playwright 一律開沙箱寫進 browser skill」）。沒有特別設定時，Playwright 啟動 Chromium 會加上 `--no-sandbox`（playwright-core 1.63.0：`if (options.chromiumSandbox !== true) chromeArguments.push("--no-sandbox")`）。在 macOS 上，沒有沙箱的分頁程序一收到早期的滑鼠事件就會連上 WindowServer，程序結束後那個連接埠不會還回來。每個測試都會開一個新的分頁程序，所以每個測試約漏 1 個。2026-12-19 在 macOS 27.3、無視窗模式、4 個 worker 實測：每個測試從約 1 個降到約 0 個；某個專案的 196 個測試開沙箱後全部通過，每個測試 2.0 → 0.35（`Memory/tasks/20261219-125631-browser-auto-minimize/findings.md`〈Cause found〉）。
+    - 測試：在 `playwright.config.*` 寫 `use: { launchOptions: { chromiumSandbox: true } }`。自己寫了 `launchOptions` 的 project 會整份取代最上層那份（Playwright 合併 `use` 只合併一層），所以那個 project 的 `launchOptions` 也要加 `chromiumSandbox: true`。
+    - 自己啟動瀏覽器的腳本（只限第 1 條允許的情況）：`chromium.launch({ chromiumSandbox: true })`。
+    - 絕不加 `--no-sandbox`，也不設 `chromiumSandbox: false`。如果因為環境不支援沙箱而啟動失敗（某些 Linux 容器；這時 Playwright 自己的錯誤訊息會建議改成 `chromiumSandbox: false`），停下來告訴擁有者。
+    - `open` 開的瀏覽器本來就有沙箱：這支工具從不加 `--no-sandbox`。
+    - 開沙箱後，每啟動一次瀏覽器仍約漏 2 個，所以一輪測試要重複使用瀏覽器，不要每個測試開一個。
 
 ## 指令
 
@@ -109,7 +115,7 @@ const { chromium } = require('playwright-core');
 - **hung（卡住）。** 沒回應或關不掉的瀏覽器，在 `list` 裡標成 `hung`。工具什麼都不會強制結束。卡住的 A 瀏覽器會留到它的 Chrome 自己結束；卡住的 M 瀏覽器由擁有者去關。
 - **macOS：關掉視窗不會結束 Chrome。** 它會在背景繼續執行、沒有視窗，`list` 會顯示那個 M 編號 `open`、`tabs 0`。擁有者要先讓那個視窗在最前面，再按 ⌘Q 才會結束；之後 `list` 才顯示 `closed`。
 - **被拒絕代表規則在運作。** 讀拒絕訊息：它會說是誰持有、缺了哪個參數，或該跑哪個指令。
-- **macOS：系統視窗程式 WindowServer 的連接埠（mach port）是有限的，用掉的要登出才會還回來。** 用完時 macOS 會把整個使用者強制登出，所有程式和工作階段都會被關掉。在沒有其他工作的背景下實測：每開一個瀏覽器約加 4 個，每個測試約 1.5 個，任何載入 AppKit、PDFKit 或 Quartz 的命令列工具每跑一次約 1 個；重複使用已開的瀏覽器和分頁量不到增加。所以整個 run 重複用同一個瀏覽器，不要每個測試或每個 worker 開一個。dispatch-guard 會看這個數字（0.93.4，`guard_windowserver_ports`）：15 萬起提醒所有工作階段，20 萬起要所有工作階段照「全部停下」的做法收工。不擋任何指令（0.93.5）：瀏覽器只占增加量的一小部分，所以跟其他工作一樣只通知。被要求停下時：跑到一半的做完、不開新的，並告訴擁有者需要登出一次。
+- **macOS：系統視窗程式 WindowServer 的連接埠（mach port）是有限的，用掉的要登出才會還回來。** 用完時 macOS 會把整個使用者強制登出，所有程式和工作階段都會被關掉。在沒有其他工作的背景下實測（2026-12-18）：每開一個瀏覽器約加 4 個，每個測試約 1.5 個，任何載入 AppKit、PDFKit 或 Quartz 的命令列工具每跑一次約 1 個；重複使用已開的瀏覽器和分頁量不到增加。2026-12-19 在 macOS 27.3 用 Playwright 再量一次：照預設加 `--no-sandbox` 時，每個測試約 1 個、每啟動一次約 4 個；開沙箱（第 10 條）後，每個測試約 0 個、每啟動一次約 2 個。所以整個 run 重複用同一個瀏覽器，不要每個測試或每個 worker 開一個。dispatch-guard 會看這個數字（0.93.4，`guard_windowserver_ports`）：15 萬起提醒所有工作階段，20 萬起要所有工作階段照「全部停下」的做法收工。不擋任何指令（0.93.5）：瀏覽器只占增加量的一小部分，所以跟其他工作一樣只通知。被要求停下時：跑到一半的做完、不開新的，並告訴擁有者需要登出一次。
 
 ## 在背景分頁操作（ClassExam 的 CE-1 實測，2026-12-12）
 
