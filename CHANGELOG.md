@@ -33,6 +33,16 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.95.0
+
+- **claude-mem 讀不到登入時，外掛自動修復（只在 macOS）**（擁有者 2026-12-19：「請你嘗試修復，將修復方式記住，並且將檢查、修復
+  claude-mem 的任務放進 plugin 中，只要遇到發生這種情況就要立即修復」）。claude-mem 的背景程式說鑰匙圈裡沒有 Claude Code 的登入、
+  其實那一筆還在時，gate 在背景確認那一筆存在（只問有沒有，不讀內容），再用 claude-mem 自己的啟動程式先 stop 再 start。
+  `restart` 治不好，所以不用它。最多 30 分鐘一次，連續兩次沒修好就停手並告訴你；那一筆真的不在時只告訴你 `/login`。
+  `claude_mem_heal: false` 只提醒不修。ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`。
+
+---
+
 ## 0.94.0
 
 - **第三個用量來源：請一個登入 claude.ai 的瀏覽器代為讀取**（擁有者 2026-12-19：「沒有要放棄」、「用量改成請瀏覽器代為查詢」、
@@ -4249,6 +4259,18 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.95.0
+
+- **claude-mem repaired when it loses Claude Code's sign-in (macOS only)** (owner, 2026-12-19: "try to repair it, remember
+  how, and put the claude-mem check and repair into the plugin, to repair it at once whenever this happens"). When
+  claude-mem's worker says the keychain item is missing while it exists, the gate checks in the background that the item
+  exists (existence only, the secret is never read), then stops and starts claude-mem through its own launcher.
+  `restart` does not cure it, so it is not used. At most once every 30 minutes; after two uncured repairs in a row it stops
+  and tells you; a really missing item only gets you told to `/login`. `claude_mem_heal: false` tells, never repairs. ADR
+  `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`.
 
 ---
 

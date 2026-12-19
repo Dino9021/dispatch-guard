@@ -914,8 +914,25 @@ claude-mem 可能用掉你自己工作需要的最後一點額度，而且「重
   同一個 session 不問第二次；同時開的幾個 session 只有一個問；沒回答的話，之後新開的 session 會再問。
 - **你說「幫我改」**：`bash ~/.claude/dispatch-guard/run.sh claude_mem_check.py --apply` 只改那四個值、保留檔案權限、
   不複製設定檔（裡面有 claude-mem 的金鑰），記下原本的值；`--undo` 改回去。付費加購額度的門檻不動。
-  ⚠ **這是 dispatch-guard 唯一會寫入 claude-mem 檔案的地方**（擁有者 2026-12-16 同意），其他地方仍然只讀。
+  ⚠ **這是 dispatch-guard 唯一會寫入 claude-mem 檔案的地方**（擁有者 2026-12-16 同意），其他地方仍然只讀（0.95.0 的自動修復不寫檔案，只重新啟動它，見下一節）。
 - **你說不用、或自己改好了**：這台電腦以後都不再問。`--status` 看目前狀態；`claude_mem_notice: false` 整個關掉提醒。
+
+## claude-mem 讀不到登入時自動修復（0.95.0，只在 macOS）
+
+claude-mem 的背景程式有時會讀不到 Claude Code 的登入（macOS 鑰匙圈裡的那一筆），雖然那一筆明明還在；之後它就無法再整理記憶。
+`claude-mem restart` 治不好（新程式由舊程式啟動，繼承了舊程式的環境），從一般的 session 先 `claude-mem stop` 再 `claude-mem start` 才會好
+（擁有者 2026-12-19：「只要遇到發生這種情況就要立即修復」）。
+
+- **怎麼發現：** gate 每 5 分鐘最多一次，在背景讀 claude-mem 自己的記錄檔。只看它自己寫的 `[OAUTH ]` 行，而且要兩個結束碼都是 44、
+  15 分鐘內、在目前這個背景程式啟動之後。指令或 hook 的記錄裡出現同樣的字不算。
+- **修之前先確認那一筆還在：** 用 `security find-generic-password` 只問「有沒有」（不帶 `-w`，不讀內容）。真的不在 → 不修，
+  告訴你執行 `/login`。
+- **怎麼修：** 用 claude-mem 自己裝好的啟動程式（`claude-mem`，不用 `npx`，避免拿到別的版本）先 stop 再 start。
+  兩次修復至少隔 30 分鐘；連續兩次修完還是讀不到就停手並告訴你，直到 claude-mem 自己記到一次成功為止。
+- **告訴你：** 修了什麼，會在你下一次開口時顯示在螢幕上，助理也會轉告一句。log 寫 `CLAUDE-MEM-HEAL <結果>`。
+- ⚠ **這是 dispatch-guard 第二個會動到 claude-mem 的地方**（第一個是上面的門檻修改）。它不寫 claude-mem 的任何檔案，只重新啟動它的
+  背景程式。`claude_mem_heal: false`：只告訴你怎麼做，不自己修。Windows 和 Linux 什麼都不做。
+  ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`。
 
 
 ## 怎麼看那些數字
@@ -2904,9 +2921,31 @@ up) lose less memory; the trade-off is that claude-mem may spend the last of the
 - **"Do it"**: `bash ~/.claude/dispatch-guard/run.sh claude_mem_check.py --apply` changes only those four values, keeps the
   file's mode, makes no copy of the file (it holds claude-mem's credentials) and remembers the old values; `--undo` puts
   them back. The paid-overage threshold is never touched. ⚠ **This is the one place dispatch-guard writes a claude-mem
-  file** (owner, 2026-12-16); everywhere else it only reads.
+  file** (owner, 2026-12-16); everywhere else it only reads (0.95.0's repair writes no file, it only restarts the worker -
+  next section).
 - **"No", or you changed it yourself**: this machine is never asked again. `--status` shows the state;
   `claude_mem_notice: false` turns the question off.
+
+## claude-mem repaired when it loses the sign-in (0.95.0, macOS only)
+
+claude-mem's background worker sometimes cannot read Claude Code's sign-in (the macOS keychain item) although the item is
+still there; from then on it captures no memory. `claude-mem restart` does not cure it (the new worker is started by the
+old one and inherits its environment); `claude-mem stop` then `claude-mem start` from an ordinary session does (owner,
+2026-12-19: "repair it at once whenever this happens").
+
+- **How it is noticed:** at most every 5 minutes the gate reads claude-mem's own log in the background. Only claude-mem's
+  own `[OAUTH ]` lines count, with both exit codes 44, within 15 minutes, after the current worker started. The same words
+  in a logged command or hook do not.
+- **Before repairing, the item is checked:** `security find-generic-password` asks only whether it exists (no `-w`, the
+  secret is never read). Really missing -> no repair; you are told to run `/login`.
+- **The repair:** claude-mem's own installed launcher (`claude-mem`, never `npx`, which may fetch another version), stop
+  then start. At least 30 minutes between repairs; after two repairs in a row that did not cure it, it stops and tells you,
+  until claude-mem logs a success by itself.
+- **You are told** what it did at your next prompt, on screen, and the agent passes on one line. Logged
+  `CLAUDE-MEM-HEAL <outcome>`.
+- ⚠ **This is the second place dispatch-guard acts on claude-mem** (the first is the threshold change above). It writes no
+  claude-mem file; it only restarts its worker. `claude_mem_heal: false`: you are told how, nothing is restarted. Windows
+  and Linux: nothing happens. ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`.
 
 
 ## Seeing the numbers

@@ -184,6 +184,10 @@ DEFAULTS = {
     # ⭐ 0.93.0 (ADR Memory/tasks/20261216-020000-claude-mem-threshold-notice): when claude-mem is installed and its
     # plan-usage pause thresholds are below 1, ask the owner once (at most once a day until answered, never after).
     "claude_mem_notice": True,
+    # ⭐ 0.95.0 (ADR Memory/tasks/20261219-083712-claude-mem-keychain-heal): when claude-mem's worker has lost Claude
+    # Code's sign-in while the keychain item exists, stop and start it (owner: 「只要遇到發生這種情況就要立即修復」).
+    # False: check and tell the owner, never repair.
+    "claude_mem_heal": True,
     # ⭐ ARM THE RESUME AUTOMATICALLY once there is something worth resuming. Default ON.
     # The one thing the owner cannot recover from is a run that ends with nobody having
     # armed anything - the handoff is on disk and nothing ever reads it. ⚠ Arming is
@@ -5504,6 +5508,21 @@ def _read_state(path):
         return ""
 
 
+def claude_mem_heal_fork(sdir, cfg):
+    """Fork `claude_mem_check.py --heal` detached when it is due; never wait (ADR 20261219-083712)."""
+    import claude_mem_check
+    sdir = claude_mem_check.heal_dir()          # one per machine, like claude-mem's worker - never the session's dir
+    if not claude_mem_check.heal_due(sdir):
+        return False
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "cwd": sdir,
+          "start_new_session": True}
+    args = [sys.executable, os.path.join(HERE, "claude_mem_check.py"), "--heal", "--dir", sdir]
+    if not cfg.get("claude_mem_heal", True):
+        args.append("--no-repair")
+    subprocess.Popen(args, **kw)
+    return True
+
+
 def owner_prompt(payload, sdir, sid):
     """True for a prompt the OWNER typed in an attended, not unattended-declared session - the test claude-mem's question
     has used since 0.93.2, shared with the web usage question (0.94.0)."""
@@ -5632,6 +5651,17 @@ def on_user_prompt(payload, root, sdir, cfg):
             # Always on its own line: every branch prints `for_screen(note) + ws` (then strips), so a
             # bare cm_screen was glued onto a stand-down or wall-hit note (MAC review of 0.93.2).
             ws = ws + "\n" + cm_screen
+        # 0.95.0: what the claude-mem repair did, told once at the next prompt.
+        try:
+            import claude_mem_check
+            heal_note = claude_mem_check.take_note(claude_mem_check.heal_dir())
+        except Exception as exc:
+            log(root, "CLAUDE-MEM-HEAL-NOTE-FAILED %r" % (exc,))
+            heal_note = ""
+        if heal_note:
+            wk += (" dispatch-guard: tell the owner, in their language and plain words, this one line about claude-mem: "
+                   + heal_note.splitlines()[-1])
+            ws = ws + "\n" + heal_note
         try:
             wu_ctx, wu_screen = web_usage_prompt(payload, root, sdir, sid)
         except Exception as exc:
@@ -6148,6 +6178,11 @@ def main():
         keep_clock_running(sdir)
     except Exception as exc:
         log(root, "CLOCK-FAILED %r" % (exc,))
+    # ⭐ 0.95.0: claude-mem's lost-sign-in repair - a detached check at most every 5 minutes, macOS only.
+    try:
+        claude_mem_heal_fork(sdir, cfg)
+    except Exception as exc:
+        log(root, "CLAUDE-MEM-HEAL-FORK-FAILED %r" % (exc,))
     # ⭐ 0.75.7: a sub-agent's own event keeps ITS background slot alive and records background
     # work it starts (see note_background_activity). ⛔ WRAPPED: this runs BEFORE every
     # PreToolUse branch, and an exception here would make the gate print nothing - an allow -

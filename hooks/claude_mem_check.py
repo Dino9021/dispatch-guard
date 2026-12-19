@@ -11,8 +11,12 @@ file is read into output or changed - it holds claude-mem's credentials. No copy
 previous values are kept, for `--undo`. The overage threshold (paid extra usage) is never touched.
 """
 
+import datetime
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import time
 
@@ -324,10 +328,296 @@ def prompt_notice(sdir, sid, started, seen_path, enabled=True, now=None, path=No
     return ctx, screen, line
 
 
+# ------------------------------------------------------------------------------- the keychain repair (0.95.0)
+# ADR Memory/tasks/20261219-083712-claude-mem-keychain-heal/ (owner 2026-12-19: 「只要遇到發生這種情況就要立即修復」).
+# claude-mem's worker can lose Claude Code's sign-in while the keychain item EXISTS: its own lookup fails with exit 44
+# and its observer stops ("reason=auth"). `claude-mem restart` does not cure it (the old worker spawns the new one);
+# stop + start from a normal session does (measured 2026-12-19). ⛔ The SECOND exception to dispatch-guard's read-only
+# rule for claude-mem: it controls the worker PROCESS, writes nothing of claude-mem's, and reads no secret - the
+# keychain is asked only whether the item exists (`security find-generic-password` WITHOUT -w, exit code only).
+
+HEAL_STATE = "claude-mem-heal.json"
+HEAL_LOCK = "claude-mem-heal.lock"
+HEAL_NOTE = "claude-mem-heal.note"
+HEAL_SPAWN = "claude-mem-heal.spawn"
+HEAL_SPAWN_EVERY = 300        # the gate forks a check at most every 5 minutes
+HEAL_FRESH = 15 * 60          # a failure line older than this is not acted on
+HEAL_EVERY = 30 * 60          # at most one repair every 30 minutes
+HEAL_STOP_AFTER = 2           # uncured repairs in a row -> no more repairs (ADR review B2)
+HEAL_TELL_EVERY = 24 * 3600
+# claude-mem logs every observed command too: measured 2026-12-19, ~700 KB in under an hour. 2 MB keeps the
+# last 15 minutes even then; a failure pushed out of it is simply not acted on (fail safe).
+TAIL = 2 * 1024 * 1024
+_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)(?:\.\d+)?\] \[(?:WARN|INFO) ?\] \[OAUTH ?\] (.*)$")
+_FAIL = re.compile(r"^macOS keychain lookup failed \{service=(Claude Code-credentials(?:-[0-9a-f]+)?), "
+                   r"account=([A-Za-z0-9._-]+), exitCode=44,.*\bsearchListExitCode=44\b")
+_OK = "Injected fresh CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def data_dir():
+    _here()
+    import dispatch_gate as dg
+    return os.path.dirname(dg.claude_mem_db())
+
+
+def _tail(path):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            n = f.tell()
+            f.seek(max(0, n - TAIL))
+            return f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def oauth_events(ddir, now):
+    """[(epoch, "fail"|"ok", service, account)] from claude-mem's OWN [OAUTH ] lines - yesterday's log and today's,
+    oldest first. Hook lines that merely echo a command carrying the same words never start with the [OAUTH ] tag."""
+    out = []
+    for d in (now - 86400, now):
+        day = time.strftime("%Y-%m-%d", time.localtime(d))
+        for line in _tail(os.path.join(ddir, "logs", "claude-mem-%s.log" % day)):
+            m = _LINE.match(line)
+            if not m:
+                continue
+            try:
+                ts = time.mktime(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"))
+            except ValueError:
+                continue
+            body = m.group(2)
+            f = _FAIL.match(body)
+            if f:
+                out.append((ts, "fail", f.group(1), f.group(2)))
+            elif body.startswith(_OK):
+                out.append((ts, "ok", None, None))
+    return out
+
+
+def worker_started(ddir):
+    """The current worker's start (epoch) from claude-mem's worker.pid, or None."""
+    try:
+        with open(os.path.join(ddir, "worker.pid"), encoding="utf-8") as f:
+            s = json.load(f).get("startedAt")
+        return datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def launcher():
+    """claude-mem's own installed launcher - the one its hooks call (`claude-mem start`). ⛔ Never npx (review B1)."""
+    w = shutil.which("claude-mem")
+    if w:
+        return w
+    p = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude-mem")
+    return p if os.path.isfile(p) and os.access(p, os.X_OK) else None
+
+
+def item_exists(service, account, runner=None):
+    """Exit code of `security find-generic-password -s <service> -a <account>` - NO -w: the secret is never read, and
+    its output is discarded unseen."""
+    if runner:
+        return runner(["security", "find-generic-password", "-s", service, "-a", account])
+    try:
+        return subprocess.run(["security", "find-generic-password", "-s", service, "-a", account],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _run_launcher(exe, cmd, runner=None):
+    if runner:
+        return runner([exe, cmd])
+    try:
+        return subprocess.run([exe, cmd], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, cwd=os.path.expanduser("~"), timeout=120).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _heal_state(sdir):
+    try:
+        with open(os.path.join(sdir, HEAL_STATE), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write(sdir, name, obj):
+    os.makedirs(sdir, exist_ok=True)
+    tmp = os.path.join(sdir, name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f) if not isinstance(obj, str) else f.write(obj)
+    os.replace(tmp, os.path.join(sdir, name))
+
+
+def _tell(sdir, st, key, text, now, every=0):
+    """Leave one line for the owner (shown at the next prompt); `every` > 0 repeats it at most that often."""
+    last = (st.get("told") or {}).get(key)
+    if every == 0 and last or every and last and now - last < every:
+        return
+    st.setdefault("told", {})[key] = now
+    _write(sdir, HEAL_NOTE, text)
+
+
+def heal(sdir, now=None, ddir=None, security=None, run=None, exe=None, repair=True):
+    """One check, and the repair when it is due. Returns the outcome word (also logged by the caller)."""
+    now = now or time.time()
+    ddir = ddir or data_dir()
+    st = _heal_state(sdir)
+    events = oauth_events(ddir, now)
+    out = "quiet"
+    # 1. The outcome of the last repair: the FIRST [OAUTH ] line after it, whenever it came (review B2).
+    rep_at = st.get("repair_at")
+    if rep_at and st.get("pending"):
+        after = [e for e in events if e[0] >= rep_at]
+        if after:
+            st["pending"] = False
+            if after[0][1] == "ok":
+                st["uncured"] = 0
+                out = "healed"
+                _tell(sdir, st, "healed-%d" % int(rep_at), "dispatch-guard: claude-mem 的背景程式已重新啟動，記憶恢復儲存。\n"
+                      "dispatch-guard: claude-mem's worker was restarted and is saving memories again.", now)
+            else:
+                st["uncured"] = int(st.get("uncured") or 0) + 1
+                out = "uncured"
+    # A success line logged by claude-mem itself ends a stop (the owner, or claude-mem, fixed it).
+    if events and events[-1][1] == "ok" and not st.get("pending"):
+        st["uncured"] = 0
+    # 2. Is a repair due?
+    last = events[-1] if events else None
+    started = worker_started(ddir)
+    due = (last and last[1] == "fail" and now - last[0] < HEAL_FRESH
+           and (started is None or last[0] >= started) and not st.get("pending"))
+    if due:
+        if int(st.get("uncured") or 0) >= HEAL_STOP_AFTER:
+            out = "stopped"
+            _tell(sdir, st, "stopped", "dispatch-guard: claude-mem 讀不到 Claude Code 的登入，自動修復連續兩次無效，已停止重試。"
+                  "請執行 `claude-mem stop` 再 `claude-mem start`，或在 Claude Code 重新 /login。\n"
+                  "dispatch-guard: claude-mem cannot read Claude Code's sign-in and two automatic repairs did not cure it; "
+                  "no more retries. Run `claude-mem stop` then `claude-mem start`, or /login again.", now, HEAL_TELL_EVERY)
+        elif st.get("repair_at") and now - st["repair_at"] < HEAL_EVERY:
+            out = "spaced"
+        else:
+            rc = item_exists(last[2], last[3], security)
+            if rc == 44:
+                out = "missing"
+                _tell(sdir, st, "missing", "dispatch-guard: claude-mem 讀不到 Claude Code 的登入，而登入資料確實不在鑰匙圈裡。"
+                      "請在 Claude Code 執行 /login。\n"
+                      "dispatch-guard: claude-mem cannot read Claude Code's sign-in, and it really is missing from the "
+                      "keychain. Run /login in Claude Code.", now, HEAL_TELL_EVERY)
+            elif rc != 0:
+                out = "check-rc-%s" % rc
+            elif not repair:                                   # switch `claude_mem_heal` off: tell, never repair
+                out = "repair-off"
+                _tell(sdir, st, "repair-off", "dispatch-guard: claude-mem 讀不到 Claude Code 的登入（登入資料還在）。"
+                      "請執行 `claude-mem stop` 再 `claude-mem start`。\n"
+                      "dispatch-guard: claude-mem lost Claude Code's sign-in (which is still there). Run `claude-mem stop` "
+                      "then `claude-mem start`.", now, HEAL_TELL_EVERY)
+            else:
+                exe = exe or launcher()
+                if not exe:
+                    out = "no-launcher"
+                else:
+                    a = _run_launcher(exe, "stop", run)
+                    b = _run_launcher(exe, "start", run)
+                    st.update({"repair_at": now, "pending": True, "repairs": int(st.get("repairs") or 0) + 1})
+                    out = "repaired stop=%s start=%s" % (a, b)
+                    _tell(sdir, st, "repair-%d" % int(now), "dispatch-guard: claude-mem 讀不到 Claude Code 的登入（但登入資料還在），"
+                          "已自動把它的背景程式停止再啟動。\n"
+                          "dispatch-guard: claude-mem had lost Claude Code's sign-in (which is still there); its worker was "
+                          "stopped and started again automatically.", now)
+    _write(sdir, HEAL_STATE, st)
+    return out
+
+
+def heal_locked(sdir, **kw):
+    """heal() under an O_EXCL lock, so two forked checks never repair at once."""
+    lock = os.path.join(sdir, HEAL_LOCK)
+    now = time.time()
+    try:
+        os.makedirs(sdir, exist_ok=True)
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        try:
+            if now - os.path.getmtime(lock) < 600:
+                return "busy"
+            os.remove(lock)
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except OSError:
+            return "busy"
+    except OSError:
+        return "busy"
+    try:
+        return heal(sdir, **kw)
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def heal_dir():
+    """ONE place per machine for the repair's state, whatever state directory a session (or a test) uses.
+
+    claude-mem's worker is one per machine, so its spacing, its two-repair stop and its lock are too: a per-session (or
+    per-test) directory would give each its own 30 minutes and its own two repairs, and the real worker could be
+    restarted many times over.
+    """
+    return os.path.join(os.path.expanduser("~"), ".claude", "dispatch-guard")
+
+
+def heal_off(env=None):
+    """DISPATCH_GUARD_CLAUDE_MEM_HEAL=0: nothing at all - no check, no note taken (the test suite sets it)."""
+    env = os.environ if env is None else env
+    return env.get("DISPATCH_GUARD_CLAUDE_MEM_HEAL", "").strip() == "0"
+
+
+def heal_due(sdir, now=None):
+    """The gate's question: fork a check now? macOS, claude-mem installed, at most every 5 minutes."""
+    now = now or time.time()
+    if sys.platform != "darwin" or heal_off() or not installed():
+        return False
+    p = os.path.join(sdir, HEAL_SPAWN)
+    try:
+        if now - os.path.getmtime(p) < HEAL_SPAWN_EVERY:
+            return False
+    except OSError:
+        pass
+    try:
+        os.makedirs(sdir, exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(str(now))
+    except OSError:
+        return False
+    return True
+
+
+def take_note(sdir):
+    """The line left for the owner, once: read and removed."""
+    if heal_off():
+        return ""
+    p = os.path.join(sdir, HEAL_NOTE)
+    try:
+        with open(p, encoding="utf-8") as f:
+            text = f.read().strip()
+        os.remove(p)
+        return text
+    except OSError:
+        return ""
+
+
 def main(av):
     _here()
     import usage
-    sdir = usage.state_dir([])
+    sdir = usage.state_dir(av)
+    if "--heal" in av:
+        out = heal_locked(sdir, repair="--no-repair" not in av)
+        if out not in ("quiet", "busy"):
+            import dispatch_gate as dg
+            dg.log(None, "CLAUDE-MEM-HEAL %s" % out)       # the state-directory copy only: no repository here
+        return 0
     if "--apply" in av:
         rc, msg = apply(sdir)
     elif "--decline" in av:

@@ -51,6 +51,8 @@ CHECKS = [
     ("takeover",      [os.path.join(DEBUG_DIR, "test_takeover.py")]),
     # ⚠ 0.93.0: claude-mem threshold notice on a FAKE claude-mem install (never the real ~/.claude-mem).
     ("claude-mem threshold", [os.path.join(DEBUG_DIR, "test_claude_mem_check.py")]),
+    # 0.95.0: claude-mem lost-sign-in repair on FAKE logs; `security` and the launcher are recorders.
+    ("claude-mem heal", [os.path.join(DEBUG_DIR, "test_claude_mem_heal.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),
@@ -226,6 +228,8 @@ def main():
                                encoding="utf-8", errors="replace",
                                env=dict(os.environ, PYTHONIOENCODING="utf-8",
                                         DISPATCH_GUARD_CLI_FALLBACK="0",
+                                        # 0.95.0: no gate under test checks or restarts the REAL claude-mem
+                                        DISPATCH_GUARD_CLAUDE_MEM_HEAL="0",
                                         # 0.91.0: no real CodexSwitch registry reaches the gate
                                         CODEXSWITCH_ROOT=os.path.join(DEBUG_DIR, "scratch",
                                                                       "no-codexswitch-root")))
