@@ -2818,6 +2818,10 @@ def _line_parts(record, stale_note=None, cfg=None, payload=None, stale=None, bur
     rec = record or {}
     cfg = cfg or {}
     now = time.time()
+    # ⛔ ANOTHER ACCOUNT'S FIGURE IS DRAWN AS `--` (0.95.1), the same no-figure the verdict reports for it. The windows
+    # keep their places (a line that lost a segment would jump); the model-scoped one belongs to that account and goes.
+    if other_account(rec):
+        rec = {k: {} for k in ("five_hour", "seven_day") if isinstance(rec.get(k), dict)}
     # ⛔ One decision, applied to both windows: is the stored value old enough that showing
     # it as a percentage would mislead? By default that is "there is a note", which the
     # caller sets from the file's age; a caller that knows better says so explicitly.
@@ -2968,6 +2972,14 @@ def verdict(sdir, cfg, now=None, data=None, cheap=False):
                         "for the reason in one line, and check fetch.log in "
                         "the state directory. Report usage as UNKNOWN - never a number."
                         % _runnable("--fetch-now")}
+    # ⛔ ANOTHER ACCOUNT'S FIGURE IS NO FIGURE (0.95.1, ADR 20261219-102800-web-reader-new-tab Design 6). Measured
+    # 2026-12-19 10:29-10:34: after the owner switched accounts, the old account's 95% drove STOP for five minutes
+    # while the new account stood at 0%. Both labels must be KNOWN and differ; an unknown on either side changes
+    # nothing (a missing label is "unknown", never "someone else"). 0.44 ms on a 196 KB config, so cheap keeps it.
+    if other_account(data):
+        return {"verdict": "NO-DATA", "exit": 3, "other_account": True,
+                "text": "NO-DATA: the stored figure belongs to another account (the sign-in changed); a fresh read "
+                        "is pending. Report usage as UNKNOWN - never a number."}
 
     five = data["five_hour"]
     pct, resets = five.get("used_percentage"), five.get("resets_at")
@@ -3538,6 +3550,16 @@ def _claude_json_path():
     if cfg_dir:
         return os.path.join(cfg_dir, ".claude.json")
     return os.path.join(os.path.expanduser("~"), ".claude.json")
+
+
+def other_account(record):
+    """True when `record` is stamped with an account other than the one Claude Code uses now - both KNOWN and different
+    (0.95.1). Unknown on either side is False: the label is evidence of a switch only when both ends are known."""
+    a = record.get("acct") if isinstance(record, dict) else None
+    if not (isinstance(a, str) and a):
+        return False
+    cur = _current_account()
+    return bool(cur and cur != a)
 
 
 def _current_account():
@@ -5453,6 +5475,25 @@ def selftest():
                for _l in open(_f, encoding="utf-8") if _l.strip()]
     assert [_r.get("acct") for _r in _cxrows] == [_ACCT_A, _ACCT_A, _ACCT_B, _ACCT_B, None,
                                                    _ACCT_A], _cxrows
+    # ⛔ 0.95.1: ANOTHER ACCOUNT'S RECORD IS NO FIGURE - for the brake and for the line. Measured 2026-12-19: the old
+    # account's 95% drove STOP for five minutes after a switch. Unknown on either side changes nothing.
+    _oa = {"ts": int(_cxnow * 1000), "acct": _ACCT_A,
+           "five_hour": {"used_percentage": 95, "resets_at": int(_cxres)},
+           "seven_day": {"used_percentage": 60, "resets_at": int(_cxnow + 3 * 86400)}}
+    _sign_in(_ACCT_B)
+    for _cheap in (False, True):
+        _ov = verdict(_cx, _cxcfg2, now=_cxnow, data=dict(_oa), cheap=_cheap)
+        assert _ov["verdict"] == "NO-DATA" and _ov.get("other_account") and "another account" in _ov["text"], _ov
+    _ow, _ = _line_parts(dict(_oa), None, {}, None, stale=False)
+    assert len(_ow) == 2 and all(_s.endswith("--") for _s in _ow) and "95" not in " ".join(_ow), _ow
+    _sign_in(_ACCT_A)
+    assert verdict(_cx, _cxcfg2, now=_cxnow, data=dict(_oa))["verdict"] == "STOP"
+    assert "95%" in " ".join(_line_parts(dict(_oa), None, {}, None, stale=False)[0])
+    _sign_in(None)
+    assert verdict(_cx, _cxcfg2, now=_cxnow, data=dict(_oa))["verdict"] == "STOP", "an unknown current account hid it"
+    _sign_in(_ACCT_B)
+    assert verdict(_cx, _cxcfg2, now=_cxnow, data=dict(_oa, acct=None))["verdict"] == "STOP", "unlabelled was hidden"
+    _sign_in(_ACCT_A)
     shutil.rmtree(_cx, ignore_errors=True)
 
     if _saved_acct_env is None:

@@ -52,10 +52,16 @@ async function evaluate(s, expr) {
   return r.result.result.value;
 }
 
-async function loaded(s) {
+// Loaded means THE SITE's page is complete - not merely "complete". ⚠ A new tab starts as about:blank, which is already
+// "complete": measured on M9400 2026-12-19 10:13, after the reader's tab was closed, every read ran its fetch on
+// about:blank and failed with "page exception" (0.95.1).
+async function loaded(s, base) {
+  const origin = new URL(base).origin;
   const end = Date.now() + LOAD_MS;
   while (Date.now() < end) {
-    try { if (await evaluate(s, 'document.readyState') === 'complete') return true; } catch { /* navigating */ }
+    try {
+      if (await evaluate(s, "location.origin + ' ' + document.readyState") === origin + ' complete') return true;
+    } catch { /* navigating */ }
     await sleep(500);
   }
   return false;
@@ -118,8 +124,10 @@ async function ownTab(inp, live, create) {
     const id = r.result.targetId;
     const end = Date.now() + LOAD_MS;
     while (!t && Date.now() < end) { t = (await pages(inp.port)).find((x) => x.id === id); if (!t) await sleep(300); }
+    // Not listed yet: its id still goes back, so the next read finds it instead of opening another (0.95.1).
+    if (!t) t = { id, url: '', webSocketDebuggerUrl: null };
   } finally { b.close(); }
-  return t || null;
+  return t;
 }
 
 async function minimize(inp, live) {
@@ -148,15 +156,32 @@ async function read(inp) {
   if (c.kind) return c;
   const t = await ownTab(inp, c.live, true);
   if (!t) return { kind: 'no-tab', browser_id: c.live };
+  // ⛔ Every answer from here on carries the tab's id, failures included: a failure without it made the next read
+  // open yet another tab - four in ten minutes on M9400, 2026-12-19 (0.95.1).
   const base = { browser_id: c.live, target_id: t.id };
+  if (!t.webSocketDebuggerUrl) return Object.assign({ kind: 'not-loaded' }, base);
+  try {
+    return await readIn(inp, c, t, base);
+  } catch (e) {
+    return Object.assign({ kind: 'error', why: String(e && e.message || e).slice(0, 120) }, base);
+  }
+}
+
+async function readIn(inp, c, t, base) {
   const s = session(t.webSocketDebuggerUrl);
   try {
     await s.ready;
-    if (!String(t.url).startsWith(inp.base + '/') || (inp.setup && !String(t.url).includes('/settings/usage'))) {
+    const onSite = String(t.url).startsWith(inp.base + '/');
+    // ⛔ 0.95.1 (ADR B4): while the owner may be signing in here (a pending setup or a sign-in request), nothing is
+    // navigated - a page on another site (an identity provider's) is left alone, and a claude.ai page is read where it
+    // is: the account and usage requests work from any claude.ai page. 0.94.0 sent a pending tab to /settings/usage,
+    // away from /login.
+    if (inp.signin && !onSite) return Object.assign({ kind: 'signing-in' }, base);
+    if (!onSite) {
       await s.send('Page.navigate', { url: inp.base + '/settings/usage' });
       await sleep(500);
     }
-    if (!(await loaded(s))) return Object.assign({ kind: 'not-loaded' }, base);
+    if (!(await loaded(s, inp.base))) return Object.assign({ kind: 'not-loaded' }, base);
     await nameTab(s);
     const acct = await evaluate(s, "fetch('/api/account',{credentials:'include',cache:'no-store'}).then(async (r) => {"
       + " let d = null; try { d = await r.json(); } catch (e) {}"
@@ -194,7 +219,7 @@ async function reload(inp) {
     if (await evaluate(s, 'document.hasFocus()') === true) return { kind: 'focused', browser_id: c.live, target_id: t.id };
     await s.send('Page.reload', { ignoreCache: false });
     await sleep(500);
-    await loaded(s);
+    await loaded(s, inp.base);
     await nameTab(s);
     return { kind: 'reloaded', browser_id: c.live, target_id: t.id };
   } finally { s.close(); }
@@ -210,7 +235,7 @@ async function signin(inp) {
     await s.ready;
     await s.send('Page.navigate', { url: inp.base + '/login' });
     await sleep(500);
-    await loaded(s);
+    await loaded(s, inp.base);
     await nameTab(s);
     return { kind: 'ok', browser_id: c.live, target_id: t.id };
   } finally { s.close(); }

@@ -35,7 +35,7 @@
    同一個角色已經持有另一個 M 瀏覽器時，`open --kind M` 和 `claim` 會拒絕。只有同一個網站要登入第二個帳號、又不能跟第一個同時登入時，
    才加 `--second "<原因>"`（記在 `browsers/second-m.log`）。
 7. **A 瀏覽器需要 `--scratch <你的暫存資料夾>`**，也就是你的 prompt 第 8 條或 SessionStart 提示給的路徑。profile 會在那裡全新建立。`release` 印出 `profile ready for cleanup: <路徑>` 之後，用 `scratch_clean.py` 刪那個路徑；如果印的是 `STILL IN USE`，就不要清。
-8. **絕不把瀏覽器視窗或分頁拉到前景**（擁有者 2026-12-04：視窗跳到前面會打斷正在輸入的文字）。不用 `page.bringToFront()`、不用 CDP 的 `Target.activateTarget`／`Page.bringToFront`、不對 Chrome 下 `open -a` 或 `osascript ... activate`。在背景操作；擁有者要看時自己會切過去。在 macOS 上開啟 M 瀏覽器時可能會跳到前面，擁有者接受這點（那正是他要登入的時候）。
+8. **絕不把瀏覽器視窗或分頁拉到前景**（擁有者 2026-12-04：視窗跳到前面會打斷正在輸入的文字）。不用 `page.bringToFront()`、不用 CDP 的 `Target.activateTarget`／`Page.bringToFront`、不對 Chrome 下 `open -a` 或 `osascript ... activate`。在背景操作；擁有者要看時自己會切過去。在 macOS 上開啟 M 瀏覽器時可能會跳到前面，擁有者接受這點（那正是他要登入的時候）。**另一個例外（擁有者 2026-12-19）**：dispatch-guard 的用量讀取告訴擁有者它的瀏覽器需要重新登入時（`web_usage.py --show <port>`，每個請求一次、在擁有者送出提示時），會把那個瀏覽器還原，並在 macOS 上帶到最前面，讓擁有者找得到。其他情況一律不行。
 9. **除非擁有者要操作，瀏覽器視窗一律縮到最小**（擁有者 2026-12-19：「除非需要使用者互動，否則都縮到最小」、「以後 playwright 也都這樣用」）。在 macOS 上，看得見的視窗會消耗 WindowServer 的連接埠，縮到最小幾乎不耗——2026-12-19 另一個專案的工作階段實測同一個帳號、同樣 22 段的 Gemini 工作：視窗正常 +770，縮到最小 -2，答案一樣完整。縮小不會把任何東西拉到前景，網頁仍回報 `visibilityState: visible`，照常運作。`open` 或 `claim` 之後：`$B minimize <埠號> --role <你的角色>`（縮小那個瀏覽器的每個視窗）。`run` 腳本裡另開新視窗時：
    ```js
    const s = await page.context().newCDPSession(page);

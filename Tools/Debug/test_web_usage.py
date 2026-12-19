@@ -75,10 +75,22 @@ def fresh(name):
     os.environ["HOME"] = os.environ["USERPROFILE"] = home
     sdir = os.path.join(d, "state")
     os.makedirs(sdir, exist_ok=True)
-    cj = os.path.join(d, "claude.json")
-    with open(cj, "w", encoding="utf-8") as f:
-        json.dump({"oauthAccount": {"accountUuid": ACCOUNT, "organizationUuid": ORG}}, f)
+    # 0.95.1: the reader is chosen by Claude Code's CURRENT account, read through CLAUDE_CONFIG_DIR/.claude.json - so
+    # the fixture is that file, and identity(None), load_state() and usage._current_account() all read it.
+    os.environ["CLAUDE_CONFIG_DIR"] = d
+    os.environ.pop(U.CLAUDE_JSON_ENV, None)
+    cj = os.path.join(d, ".claude.json")
+    sign_in(cj, ACCOUNT)
     return sdir, U.config(sdir), cj
+
+
+def sign_in(cj, acct, org=ORG, label=None):
+    """Claude Code signed in to `acct`; `label` is the usage label (cachedUsageUtilization), absent when None."""
+    body = {"oauthAccount": {"accountUuid": acct, "organizationUuid": org}}
+    if label:
+        body["cachedUsageUtilization"] = {"accountUuid": label}
+    with open(cj, "w", encoding="utf-8") as f:
+        json.dump(body, f)
 
 
 def ok_result(now, **kw):
@@ -144,18 +156,27 @@ def part1():
     check(W.run(sdir, cfg, U, now=now + 120, runner=lambda m, i: res, cfg_json=cj) == "no-as-of",
           "an answer without as_of is not stored")
 
-    # account mismatch: no write, bad_since set, logged once
+    # account mismatch (0.95.1): no write, a sign-in request instead of bad_since, logged once for two failures
     before = open(cfg["token_usage_file"], encoding="utf-8").read()
     n0 = len(log_lines(sdir))
     for k in range(2):
         r = W.run(sdir, cfg, U, now=now + 200 + k, runner=lambda m, i: {"kind": "account"}, cfg_json=cj)
     st = W.load_state(sdir)
     check(r == "account" and open(cfg["token_usage_file"], encoding="utf-8").read() == before
-          and st.get("bad_since") == now + 200 and len(log_lines(sdir)) == n0 + 1,
-          "account mismatch: nothing written, bad_since set, one log line for two failures")
-    check(W.working(st, now + 200 + 29 * 60) and not W.working(st, now + 200 + 31 * 60),
-          "a reader silent on account for 30 minutes no longer counts as working")
+          and st.get("bad_since") is None and st.get("signin") == {"since": now + 200, "kind": "account", "told": None}
+          and len(log_lines(sdir)) == n0 + 2,
+          "account mismatch: nothing written, one sign-in request, two log lines (request + kind) for two failures")
+    check(W.working(st, now + 200 + 31 * 60) and W.should_ask(sdir, None, now + 200 + 31 * 60) == "set-up",
+          "a reader waiting for a sign-in is not re-offered as a new setup")
     W.run(sdir, cfg, U, now=now + 400, runner=lambda m, i: ok_result(now + 400), cfg_json=cj)
+    check(W.load_state(sdir).get("signin") is None, "a good read clears the sign-in request")
+    for k in range(2):
+        W.run(sdir, cfg, U, now=now + 450 + k, runner=lambda m, i: {"kind": "closed"}, cfg_json=cj)
+    st = W.load_state(sdir)
+    check(st.get("bad_since") == now + 450 and st.get("signin") is None
+          and W.working(st, now + 450 + 29 * 60) and not W.working(st, now + 450 + 31 * 60),
+          "closed: bad_since set once; silent 30 minutes -> no longer working (asked again)")
+    W.run(sdir, cfg, U, now=now + 600, runner=lambda m, i: ok_result(now + 600), cfg_json=cj)
     check(W.load_state(sdir).get("bad_since") is None, "a good read clears bad_since")
 
     # run lock: a read while another holds it
@@ -255,10 +276,216 @@ def part1_ask_and_port():
     check(W.pick_port({"port": 9444}) == 9444, "the stored number is reopened first")
 
 
+TOOL_CALLS = []      # every browser.cjs call part 1 makes: recorded, NEVER run (a real M9400 may be listening)
+SPAWNS = []
+
+
+def part1_readers():
+    """0.95.1, ADR Memory/tasks/20261219-102800-web-reader-new-tab/ADR.md: one reader per Claude Code account."""
+    now = float(int(time.time()))
+    sdir, cfg, cj = fresh("py-readers")
+    ka, kb = W._h(ACCOUNT), W._h(OTHER)
+
+    # migration: 0.94.0's single reader becomes the current account's; web-usage.json is never written again
+    old = os.path.join(sdir, W.STATE)
+    with open(old, "w", encoding="utf-8") as f:
+        json.dump({"port": 9400, "pending": False, "target_id": "T0", "bad_since": now - 99, "last_kind": "account"}, f)
+    before = open(old, encoding="utf-8").read()
+    st = W.load_state(sdir)
+    check(st and st["port"] == 9400 and st["_key"] == ka and st["bad_since"] == now - 99,
+          "migration: the 0.94.0 reader becomes the current account's, as it was")
+    W.run(sdir, cfg, U, now=now, runner=lambda m, i: ok_result(now), cfg_json=cj, tool_runner=TOOL_CALLS.append)
+    m = json.load(open(os.path.join(sdir, W.READERS), encoding="utf-8"))
+    check(list(m["readers"]) == [ka] and open(old, encoding="utf-8").read() == before,
+          "migration: web-readers.json written, keyed by a hash; web-usage.json untouched (downgrade-safe)")
+    check(ACCOUNT not in json.dumps(m) and ORG not in json.dumps(m), "the map holds hashes, never an account id")
+    s2, _c2, cj2 = fresh("py-migrate-other")
+    with open(os.path.join(s2, W.STATE), "w", encoding="utf-8") as f:
+        json.dump({"port": 9400, "account_hash": kb, "bad_since": now - 99, "last_kind": "account"}, f)
+    r_other = W.readers(s2, ka).get(kb) or {}
+    check(r_other.get("port") == 9400 and r_other.get("bad_since") is None and r_other.get("last_kind") is None
+          and W.load_state(s2) is None,
+          "migration: a reader of another account keeps its number, its old silence cleared; not the current one's")
+    os.environ["CLAUDE_CONFIG_DIR"] = os.path.dirname(cj)          # back to this case's Claude Code
+
+    # the lock: held -> refused within the wait; stale (older than MAP_STALE) -> taken over
+    lock = os.path.join(sdir, W.READERS_LOCK)
+    open(lock, "w").close()
+    t0 = time.time()
+    ok, _ = W.update_readers(sdir, lambda mm: mm.update(x=1), ka, wait=0.3)
+    check(not ok and 0.25 <= time.time() - t0 < 2 and "x" not in json.load(open(os.path.join(sdir, W.READERS))),
+          "the map lock: a held lock refuses the write after the wait, and nothing is written")
+    os.utime(lock, (time.time() - W.MAP_STALE - 5,) * 2)
+    ok, _ = W.update_readers(sdir, lambda mm: None, ka, wait=0.3)
+    check(ok and not os.path.exists(lock), "the map lock: a stale lock is taken over and released")
+
+    # per-account selection
+    W.save_state(sdir, {"_key": kb, "port": 9401, "pending": False, "target_id": "TB"})
+    seen = []
+    W.run(sdir, cfg, U, now=now + 10, runner=lambda md, i: seen.append(i) or ok_result(now + 10), cfg_json=cj,
+          tool_runner=TOOL_CALLS.append)
+    sign_in(cj, OTHER)
+    W.run(sdir, cfg, U, now=now + 20, runner=lambda md, i: seen.append(i) or ok_result(now + 20), cfg_json=cj,
+          tool_runner=TOOL_CALLS.append)
+    check([i["port"] for i in seen] == [9400, 9401] and seen[1]["target_id"] == "TB" and seen[1]["account"] == OTHER,
+          "each account reads with its own browser (A -> M9400, then B -> M9401 with B's tab)")
+    check(W.load_state(sdir)["port"] == 9401 and W.load_state(sdir, ka)["port"] == 9400,
+          "load_state follows Claude Code's current account; the other reader stays")
+
+    # Claude Code switches account DURING the browser call: nothing stored
+    rec0 = open(cfg["token_usage_file"], encoding="utf-8").read()
+
+    def switching(md, i):
+        sign_in(cj, ACCOUNT)
+        return ok_result(now + 30)
+    check(W.run(sdir, cfg, U, now=now + 30, runner=switching, cfg_json=cj, tool_runner=TOOL_CALLS.append) == "switched"
+          and open(cfg["token_usage_file"], encoding="utf-8").read() == rec0,
+          "an account switch during the browser call -> kind switched, nothing stored")
+
+    # a sign-in request: opened by account/org/not-signed-in, told ONCE with the browser shown, fast for 30 min
+    sign_in(cj, ACCOUNT)
+    W.run(sdir, cfg, U, now=now + 40, runner=lambda md, i: {"kind": "org"}, cfg_json=cj, tool_runner=TOOL_CALLS.append)
+    st = W.load_state(sdir)
+    check(W.signin_open(st) and st["signin"]["kind"] == "org" and st["signin"]["told"] is None,
+          "kind org opens a sign-in request, not yet told")
+    seen = []
+    W.run(sdir, cfg, U, now=now + 41, runner=lambda md, i: seen.append(i) or {"kind": "signing-in"}, cfg_json=cj,
+          tool_runner=TOOL_CALLS.append)
+    check(seen and seen[0]["signin"] is True, "while a sign-in is open the browser half is told: navigate nothing")
+    del SPAWNS[:]
+    ctx, screen, line = W.signin_notice(sdir, now=now + 50, spawn=lambda s, p: SPAWNS.append(p))
+    check("M9400" in ctx and "M9400" in screen and line == "WEB-SIGNIN-ASKED M9400" and SPAWNS == [9400],
+          "the owner is told which browser (M9400), and that browser is shown at the same moment")
+    check(ACCOUNT not in ctx + screen + line and ORG not in ctx + screen + line and "@" not in ctx + screen,
+          "the sign-in request names no account, org or email")
+    # WIN review of 0.95.1: only macOS raises the window (osascript); elsewhere it is only restored, so the owner
+    # must not be told it is in front.
+    if sys.platform == "darwin":
+        check("brought to the front" in ctx and "in front now" in screen,
+              "macOS: the owner is told the browser is in front")
+    else:
+        check("brought to the front" not in ctx and "in front now" not in screen
+              and "behind" in ctx and "behind" in screen,
+              "not macOS: the owner is told the window is restored, never that it is in front")
+    check(W.signin_notice(sdir, now=now + 60, spawn=lambda s, p: SPAWNS.append(p)) == ("", "", "")
+          and SPAWNS == [9400], "told once per request: a second prompt says nothing and shows nothing")
+    st = W.load_state(sdir)
+    check(W._fast(st, now + 50 + 29 * 60) and not W._fast(st, now + 50 + 31 * 60),
+          "reads every minute for 30 minutes after the telling, then the normal rule")
+    if os.path.exists(os.path.join(sdir, W.CLAIM)):
+        os.remove(os.path.join(sdir, W.CLAIM))
+    t1 = time.time()          # the claim is stamped with the real clock, so these two use it
+    fresh_rec = {"ts": int(t1 * 1000)}                    # a fresh figure, and no fetch.failing: the API is healthy
+    check(W.due(sdir, cfg, fresh_rec, t1 + 1) and not W.due(sdir, cfg, fresh_rec, t1 + 2),
+          "a told sign-in request reads even with the API healthy, still spaced one a minute")
+    os.utime(os.path.join(sdir, W.CLAIM), (now - 999,) * 2)
+    check(not W.due(sdir, cfg, {"ts": int((now + 50 + 31 * 60) * 1000)}, now + 50 + 31 * 60),
+          "past 30 minutes a sign-in request no longer forces reads")
+    del TOOL_CALLS[:]
+    for kind in ("account", "not-signed-in", "shape", "signing-in", "closed"):
+        W.run(sdir, cfg, U, now=now + 200, runner=lambda md, i, k=kind: {"kind": k}, cfg_json=cj,
+              tool_runner=TOOL_CALLS.append)
+    st = W.load_state(sdir)
+    check(W.signin_open(st) and st["signin"]["kind"] == "org" and TOOL_CALLS == [],
+          "only ok clears a sign-in request (account, not-signed-in, shape, signing-in, closed do not)")
+    W.run(sdir, cfg, U, now=now + 300, runner=lambda md, i: ok_result(now + 300), cfg_json=cj,
+          tool_runner=TOOL_CALLS.append)
+    st = W.load_state(sdir)
+    check(not W.signin_open(st) and TOOL_CALLS == [["minimize", "9400", "--role", W.ROLE]]
+          and any("WEB signed in again M9400" in l for l in log_lines(sdir)),
+          "ok clears it, minimizes that browser and says so in the log")
+
+    # show(): restore, then the raise; a refused raise is logged
+    del TOOL_CALLS[:]
+    msg = W.show(sdir, 9400, tool_runner=lambda a: TOOL_CALLS.append(a) or (0, ""), raiser=lambda p: None)
+    check(TOOL_CALLS == [["restore", "9400", "--role", W.ROLE]] and msg == "WEB show M9400",
+          "show: the browser tool restores M9400, then it is raised")
+    msg = W.show(sdir, 9400, tool_runner=lambda a: (0, ""), raiser=lambda p: "not allowed")
+    check(msg == "WEB show M9400 raise-failed: not allowed" and any(msg in l for l in log_lines(sdir)),
+          "show: a refused raise is logged, not hidden")
+
+    # the new-account question: another account has a reader, this one has none
+    s3, c3, cj3 = fresh("py-newacct")
+    W.save_state(s3, {"_key": kb, "port": 9401, "pending": False})
+    open(os.path.join(s3, "fetch.failing"), "w").close()
+    have_env = bool(W.node() and W.chrome())
+    recent = int((now - 60) * 1000)
+    check(W.should_ask(s3, recent, now) == "recent" and W.should_ask(s3, recent, now, record_other=True)
+          == (None if have_env else "no-node"),
+          "a fresh figure of ANOTHER account does not stop the question for this one")
+    ctx, screen, _l = W.prompt_notice(s3, "sid-new-acct-1", os.path.join(s3, "n.seen"), recent, now, record_other=True)
+    check((not have_env) or (W.NEW_ACCOUNT in ctx and W.QUESTION in ctx and "other users'" in ctx
+                             and "還沒有讀用量的瀏覽器" in screen),
+          "the new-account question carries the NEW_ACCOUNT text and the full exposure question")
+
+    # setup: a never-used number skipping every mapped one; --port adopts, and refuses another account's
+    lo, _hi = W.m_range()
+    with open(W.registry_path(), "w", encoding="utf-8") as f:
+        json.dump({"entries": {"9441": {"state": "open", "role": W.ROLE}, "9442": {"state": "open", "role": W.ROLE},
+                               "9443": {"state": "open", "role": "someone"}}}, f)
+    W.save_state(s3, {"_key": W._h("acc-third"), "port": lo + 5, "pending": False})
+    p = W.pick_port(None, skip={lo + 5})
+    check(p is not None and p != lo + 5, "pick_port skips a number another reader has (picked %s)" % p)
+    W.save_state(s3, {"_key": kb, "port": 9441, "pending": False})
+    rc, msg = W.setup(s3, runner=lambda md, i: {"kind": "ok"}, tool_runner=lambda a: (0, ""), cfg_json=cj3, port=9441)
+    check(rc == 1 and "another account's reader" in msg and W.load_state(s3) is None,
+          "--setup --port refuses a browser another account's reader has")
+    rc, msg = W.setup(s3, runner=lambda md, i: {"kind": "ok"}, tool_runner=lambda a: (0, ""), cfg_json=cj3, port=9443)
+    check(rc == 1 and "not an open browser held by" in msg, "--setup --port refuses a browser of another role")
+    if have_env:
+        rc, msg = W.setup(s3, runner=lambda md, i: {"kind": "ok"}, tool_runner=lambda a: (0, ""), cfg_json=cj3,
+                          port=9442)
+        st = W.load_state(s3)
+        check(rc == 0 and "M9442" in msg and st["port"] == 9442 and st["pending"] is True,
+              "--setup --port adopts an open usage-reader browser for the current account")
+        calls = []
+        W.save_state(s3, {"_key": W._h(ACCOUNT), "port": 9442, "pending": False})
+        sign_in(cj3, "acc-fourth")
+        rc, msg = W.setup(s3, runner=lambda md, i: {"kind": "ok", "target_id": "TN"},
+                          tool_runner=lambda a: calls.append(a) or (0, ""), cfg_json=cj3)
+        st = W.load_state(s3)
+        check(rc == 0 and calls and calls[0][:2] == ["open", "--kind"] and "--second" in calls[0]
+              and W.SECOND_WHY in calls[0] and st["port"] not in (9441, 9442, lo + 5),
+              "a new account opens a never-used number as a declared second usage-reader browser (%s)" % calls[:1])
+
+    # keep-alive: every reader, not only the current account's
+    s4, c4, cj4 = fresh("py-reload-all")
+    W.save_state(s4, {"_key": kb, "port": 9401, "pending": False, "next_reload": now - 5})
+    W.save_state(s4, {"_key": ka, "port": 9400, "pending": False, "next_reload": now + 900})
+    started = []
+    real = W._start
+    W._start = lambda s, u, flag: started.append(flag)
+    try:
+        r = W.tick(s4, c4, "usage.py", now=now)
+    finally:
+        W._start = real
+    m4 = json.load(open(os.path.join(s4, W.READERS), encoding="utf-8"))
+    check(r == "reload" and started == ["--web-reload"] and m4.get("reload_key") == kb,
+          "keep-alive picks the reader that is due, another account's included")
+    seen = []
+    W.reload_run(s4, now=now, runner=lambda md, i: seen.append(i) or {"kind": "reloaded"}, cfg_json=cj4)
+    check(seen and seen[0]["port"] == 9401 and W.load_state(s4, kb)["next_reload"] - now >= 25 * 60,
+          "the reload child reloads THAT reader (M9401) and sets its next reload")
+
+    # verdict: the stored figure of another account is no figure
+    s5, c5, cj5 = fresh("py-verdict")
+    sign_in(cj5, OTHER, label=OTHER)
+    rec = {"ts": int(now * 1000), "acct": ACCOUNT,
+           "five_hour": {"used_percentage": 95, "resets_at": int(now + 3600)}}
+    with open(c5["token_usage_file"], "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    v = U.verdict(s5, c5, now=now)
+    check(v["verdict"] == "NO-DATA" and "another account" in v["text"] and W.other_account(rec),
+          "verdict: another account's 95% is NO-DATA, not STOP")
+    sign_in(cj5, ACCOUNT, label=ACCOUNT)
+    check(U.verdict(s5, c5, now=now)["verdict"] == "STOP" and not W.other_account(rec),
+          "verdict: the same record under its own account is STOP")
+
+
 # --------------------------------------------------------------------------- part 2
 
 class FakeClaude(http.server.BaseHTTPRequestHandler):
-    state = {"account": ACCOUNT, "now": time.time()}
+    state = {"account": ACCOUNT, "now": time.time(), "slow_page": 0.0}
 
     def log_message(self, *a):
         pass
@@ -278,6 +505,8 @@ class FakeClaude(http.server.BaseHTTPRequestHandler):
                                     "memberships": [{"organization": {"uuid": ORG}}]})
         if p == "/api/organizations/%s/usage" % ORG:
             return self._send(200, usage_body(time.time()))
+        if self.state["slow_page"]:         # claude.ai's page takes seconds to arrive; the API answers at once
+            time.sleep(self.state["slow_page"])
         return self._send(200, "<html><head><title>Usage settings</title></head><body>usage</body></html>",
                           "text/html")
 
@@ -377,6 +606,54 @@ def part2():
         r = call("read", target_id="no-such-target")
         check(r.get("kind") == "ok" and r.get("target_id") not in (None, "no-such-target", first),
               "own tab gone -> a new background tab, never another tab of the browser")
+        # 0.95.1: a NEW tab is about:blank first, and about:blank is already "complete" - measured on M9400
+        # 2026-12-19 10:13 after the owner closed the reader's tab: every read failed with "page exception" and opened
+        # another tab, because the failure did not carry the new tab's id back.
+        FakeClaude.state["slow_page"] = 3.0
+        try:
+            n0 = len([x for x in get(PORT, "/json/list") if x["type"] == "page"])
+            r = call("read", target_id="gone-again")
+            n1 = len([x for x in get(PORT, "/json/list") if x["type"] == "page"])
+            check(r.get("kind") == "ok", "own tab gone, slow page -> waits for the page itself, then reads (%r)" % r)
+            check(n1 == n0 + 1 and r.get("target_id") not in (None, "gone-again"),
+                  "exactly one new tab, and its id comes back")
+            again = call("read", target_id=r.get("target_id"))
+            n2 = len([x for x in get(PORT, "/json/list") if x["type"] == "page"])
+            check(again.get("kind") == "ok" and again.get("target_id") == r.get("target_id") and n2 == n1,
+                  "the next read uses that tab - no further tab")
+            FakeClaude.state["slow_page"] = 30.0        # longer than the load wait: a failure, still with the id
+            r = call("read", target_id="gone-a-third-time")
+            check(r.get("kind") != "ok" and r.get("target_id") not in (None, "gone-a-third-time"),
+                  "a read that fails after opening a tab still returns that tab's id (%r)" % r.get("kind"))
+        finally:
+            FakeClaude.state["slow_page"] = 0.0
+
+        # 0.95.1 (ADR B4): while the owner may be signing in, NOTHING is navigated. "localhost" is another origin than
+        # the base's 127.0.0.1, so it plays an identity provider's page.
+        def new_tab(url):
+            req = urllib.request.Request("http://127.0.0.1:%d/json/new?%s" % (PORT, url), method="PUT")
+            with urllib.request.urlopen(req, timeout=10) as rr:
+                return json.loads(rr.read().decode("utf-8"))["id"]
+
+        def url_of(tid):
+            t = next((t for t in get(PORT, "/json/list") if t["id"] == tid), None)
+            return t["url"] if t else None
+        idp = "http://localhost:%d/idp-sign-in" % srv.server_address[1]
+        off = new_tab(idp)
+        time.sleep(1.0)
+        r = call("read", target_id=off, signin=True)
+        time.sleep(1.0)
+        check(r.get("kind") == "signing-in" and url_of(off) == idp and r.get("target_id") == off,
+              "signing in: a tab on another site is left where it is (%r, %r)" % (r.get("kind"), url_of(off)))
+        r = call("read", target_id=off)
+        check(r.get("kind") == "ok" and (url_of(off) or "").startswith(base + "/settings/usage"),
+              "control: the same tab with no sign-in under way is taken to claude.ai and read (%r)" % url_of(off))
+        login = new_tab(base + "/login")
+        time.sleep(1.0)
+        r = call("read", target_id=login, signin=True)
+        time.sleep(0.5)
+        check(r.get("kind") == "ok" and url_of(login) == base + "/login",
+              "R2-N10: a claude.ai /login page is read where it is - not navigated away (%r)" % url_of(login))
         r = call("reload", target_id=first)
         time.sleep(0.5)
         check(r.get("kind") == "reloaded" and (title(first) or "").startswith("dispatch-guard 用量 usage"),
@@ -397,11 +674,19 @@ def part2():
 
 def main():
     fresh_scratch()
-    saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
+    saved = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR", U.CLAUDE_JSON_ENV)}
     try:
-        part1()
-        part1_spacing()
-        part1_ask_and_port()
+        real_tool, real_spawn = W._browser_tool, W._spawn_show
+        W._browser_tool = lambda args, runner=None, timeout=120: (runner or (lambda a: TOOL_CALLS.append(a) or (
+            0, "")))(args)                                  # part 1 never drives a real browser
+        W._spawn_show = lambda s, p: SPAWNS.append(p)
+        try:
+            part1()
+            part1_spacing()
+            part1_ask_and_port()
+            part1_readers()
+        finally:
+            W._browser_tool, W._spawn_show = real_tool, real_spawn
         part2()
     finally:
         for k, v in saved.items():

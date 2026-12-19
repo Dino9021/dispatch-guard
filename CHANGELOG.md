@@ -33,6 +33,29 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.95.1
+
+- **每個 Claude Code 帳號有自己的讀用量瀏覽器**（擁有者 2026-12-19：「我傾向用不同 profile 開不同瀏覽器，這樣不同瀏覽器可以記住
+  不同的帳號」、「這樣，plugin 必須要記住哪一個帳號用哪一個瀏覽器」）。外掛記住每個帳號用哪一個編號的瀏覽器
+  （`web-readers.json`，只存帳號的雜湊），永遠用 Claude Code 現在登入的那個帳號的瀏覽器讀。換到一個還沒有瀏覽器的帳號時，助理
+  會問要不要替它另外開一個；`--setup --port <n>` 可以把一個已經開著、登入好的讀用量瀏覽器指定給現在的帳號。0.94.0 的設定會
+  自動搬過來，舊檔不再寫入，所以退回 0.95.0 也還能用。每個帳號的瀏覽器都照常 25-35 分鐘重新整理一次。
+- **瀏覽器登入的帳號不對、或登出了，會請你重新登入，並把那個瀏覽器帶到前面**（擁有者 2026-12-19：「如果發現帳號核對失敗(不同
+  帳號)，應該要請擁有者在指定編號的瀏覽器登入正確的帳號」、「要把那個號碼的瀏覽器還原，不然擁有者找不到」，以及同意帶到最前面）。
+  每個請求只說一次，在你下一次下指令時說，同時把那個瀏覽器還原並（macOS）帶到最前面；訊息裡不出現帳號或 email。之後 30 分鐘內
+  每分鐘讀一次，讀成功就自動縮小。你登入的過程中外掛不會讓分頁跳頁。瀏覽器規則第 8 條加了這個唯一的例外。
+  Windows 和 Linux 只會還原視窗、不會帶到最前面，所以那裡的訊息說「視窗已還原（可能在其他視窗後面）」，不說它已經在前面
+  （Windows 審查補上）。
+- **存著的用量屬於另一個帳號時，不再當作現在的用量**。實測 2026-12-19：換帳號後，舊帳號的 95% 讓煞車喊了 5 分鐘 STOP，新帳號其實
+  是 0%。現在判斷是 NO-DATA（「存著的數字是另一個帳號的，正在重新讀」），用量列顯示 `--`，並且馬上重新讀。兩邊的帳號都知道而且不同
+  才算；任何一邊不知道就照舊。
+- **讀用量的分頁被關掉後，不再每次都開一個新分頁**（擁有者 2026-12-19：「讀取用的那個分頁可能被我不小心關掉」）。新分頁一開始是
+  空白頁，空白頁本來就算「載入完成」，所以 0.94.0 在頁面還沒到時就開始讀、失敗，又因為失敗時沒有把新分頁記下來，下一次再開一個。
+  現在要等 claude.ai 的頁面真的載入完，失敗時也會把新分頁記下來，下次沿用。
+- ADR `Memory/tasks/20261219-102800-web-reader-new-tab/`。
+
+---
+
 ## 0.95.0
 
 - **claude-mem 讀不到登入時，外掛自動修復（只在 macOS）**（擁有者 2026-12-19：「請你嘗試修復，將修復方式記住，並且將檢查、修復
@@ -4259,6 +4282,35 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.95.1
+
+- **One usage browser per Claude Code account** (owner 2026-12-19: 「我傾向用不同 profile 開不同瀏覽器，這樣不同瀏覽器可以
+  記住不同的帳號」, 「這樣，plugin 必須要記住哪一個帳號用哪一個瀏覽器」). The plugin remembers which numbered browser each
+  account uses (`web-readers.json`, holding only a hash of the account) and always reads with the browser of the account
+  Claude Code is signed in to now. On an account with no browser yet, the agent asks whether to open another one for it;
+  `--setup --port <n>` hands an already open, signed-in usage browser to the current account. 0.94.0's setting is moved
+  over by itself and its file is no longer written, so going back to 0.95.0 still works. Every account's browser keeps
+  its 25-35 minute reload.
+- **A browser signed in to the wrong account, or signed out, gets you asked to sign in again - and is brought to the
+  front** (owner 2026-12-19: 「如果發現帳號核對失敗(不同帳號)，應該要請擁有者在指定編號的瀏覽器登入正確的帳號」,
+  「要把那個號碼的瀏覽器還原，不然擁有者找不到」, and the owner's yes to bringing it to the front). Said once per request, at
+  your next prompt, while that browser is restored and (macOS) brought to the front; the message names no account and no
+  email. For 30 minutes after that it is read every minute, and it minimizes itself once a read succeeds. Nothing
+  navigates its tab while you sign in. The browser skill's rule 8 gains this single exception. On Windows and Linux
+  the window is only restored, never raised, so the message there says it is restored and may be behind other
+  windows, never that it is in front (added in the Windows review).
+- **A stored figure that belongs to another account is no longer taken as the current one.** Measured 2026-12-19: after
+  an account switch the old account's 95% held the brake at STOP for five minutes while the new account stood at 0%. That
+  is now NO-DATA ("the stored figure belongs to another account; a fresh read is pending"), the usage line shows `--`, and
+  a fresh read starts at once. Only when both accounts are known and differ; an unknown on either side changes nothing.
+- **A closed reader tab no longer means a new tab on every read** (owner 2026-12-19: 「讀取用的那個分頁可能被我不小心關掉」).
+  A new tab starts as a blank page, which already counts as "loaded", so 0.94.0 read before the page arrived, failed, and -
+  since a failure did not keep the new tab's id - opened yet another tab next time. It now waits for the claude.ai page
+  itself, and a failed read still keeps the new tab for the next one.
+- ADR `Memory/tasks/20261219-102800-web-reader-new-tab/`.
 
 ---
 

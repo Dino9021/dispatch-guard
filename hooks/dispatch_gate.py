@@ -5548,9 +5548,17 @@ def web_usage_prompt(payload, root, sdir, sid):
     if not owner_prompt(payload, sdir, sid):
         return "", ""
     import web_usage
+    # 0.95.1 (ADR 20261219-102800-web-reader-new-tab, Design 4): the current account's browser needs a sign-in - told
+    # once per request, and that browser is restored (and, on macOS, brought to the front) at the same moment.
+    ctx, screen, line = web_usage.signin_notice(sdir)
+    if line:
+        log(root, line)
+    if ctx:
+        return ctx, screen
     rec = usage.read_json(usage.config(sdir)["token_usage_file"], None)
     ts = rec.get("ts") if isinstance(rec, dict) else None
-    ctx, screen, line = web_usage.prompt_notice(sdir, sid, state_path(sdir, sid, web_usage.SEEN), ts)
+    ctx, screen, line = web_usage.prompt_notice(sdir, sid, state_path(sdir, sid, web_usage.SEEN), ts,
+                                                record_other=web_usage.other_account(rec))
     if line:
         log(root, line)
     return ctx, screen

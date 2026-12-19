@@ -459,6 +459,7 @@ python install.py --check    # 只看它會做什麼，不會動任何東西
 （名稱「dispatch-guard 用量 usage」）裡查 claude.ai 的用量；每次都確認帳號和組織跟 Claude Code 相同，答案的 `as_of`
 比現有紀錄新才存，外掛不複製 cookie。只在擁有者同意後設定：伺服器擋了 30 分鐘以上，助理會在擁有者下指令時問一次。
 `bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` 看狀態；config `"web_usage": "off"` 關掉。紀錄在 `fetch.log`（`WEB ...`）。
+⭐ **每個 Claude Code 帳號一個瀏覽器（0.95.1）。** 外掛記住哪個帳號用哪個編號的瀏覽器，永遠用現在登入的帳號的那一個讀；換到沒有瀏覽器的帳號時，助理會問要不要另外開一個（`--setup --port <n>` 指定一個已開好的）。瀏覽器登入的帳號不對或登出時，你下一次下指令會被告知一次，同時那個瀏覽器被還原、帶到前面；讀成功後自動縮小。存著的用量屬於另一個帳號時，煞車判斷是 NO-DATA、用量列顯示 `--`，直到讀到現在帳號的數字。
 
 ⭐ **所以「沒有狀態列、也沒有 `--watch`」不代表煞車瞎掉。** gate 自己 fork 刷新 ——
 見上面〈狀態列現在是選配〉。那兩樣是給**人**看的，不是維持數字新鮮的東西。
@@ -2407,6 +2408,7 @@ the account and org equal Claude Code's, and the figure is stored only when its 
 record; the plugin copies no cookie. Set up only with the owner's yes: after 30 minutes of refusals the agent asks
 once, at an owner's prompt. `bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` shows it; config
 `"web_usage": "off"` turns it off. Logged in `fetch.log` (`WEB ...`).
+⭐ **One browser per Claude Code account (0.95.1).** The plugin remembers which numbered browser each account uses and always reads with the current account's; on an account with none, the agent asks whether to open another one (`--setup --port <n>` hands it an open one). A browser signed in to another account, or signed out, is said once at your next prompt while that browser is restored and brought to the front; it minimizes itself after a good read. A stored figure that belongs to another account is NO-DATA for the brake and `--` on the usage line until the current account's figure is read.
 
 ⭐ **No statusline and no `--watch` running? The brake still works.** The dispatch gate forks
 its own refresh when the numbers go stale — see "The statusline is optional now" above. Those two
