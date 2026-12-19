@@ -33,6 +33,14 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.95.2
+
+- **讀用量瀏覽器的分頁不見時，「重新整理保持登入」會自己補開一個分頁**（擁有者 2026-12-19 選「甲 修程式並清分頁」）。實測
+  2026-12-19：M9400 屬於目前沒在用的帳號，所以從來不讀用量；它的分頁早上被關掉後，沒有任何動作會補開，每次保持登入都回報
+  `no-tab`，等於沒在保持登入。現在保持登入發現自己的分頁不見時，在背景開一個（只開一個）並記住，下次沿用；其他分頁照舊不碰。
+
+---
+
 ## 0.95.1
 
 - **每個 Claude Code 帳號有自己的讀用量瀏覽器**（擁有者 2026-12-19：「我傾向用不同 profile 開不同瀏覽器，這樣不同瀏覽器可以記住
@@ -4282,6 +4290,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.95.2
+
+- **A usage browser whose tab is gone gets one back from the keep-alive** (owner 2026-12-19, answer 「甲 修程式並清分頁」).
+  Measured 2026-12-19: M9400 belongs to an account not in use now, so it never reads; once its tab was closed in the
+  morning nothing opened another, and every keep-alive answered `no-tab` - no keep-alive at all. Now the keep-alive opens
+  ONE background tab when its own is gone and keeps it for the next time; other tabs are still never touched.
 
 ---
 

@@ -518,7 +518,12 @@ def reload_run(sdir, now=None, runner=None, cfg_json=None):
         res = call_node("reload", _inp(st, ident), runner)
         kind = res.get("kind") or "no-answer"
         ch = {}
+        if res.get("target_id"):
+            ch["target_id"] = res["target_id"]          # 0.95.2: a tab the keep-alive had to open is the reader's own
+        if res.get("opened"):
+            _log(sdir, "WEB reload M%d: its own tab was gone; opened one" % st["port"])
         if kind == "reloaded":
+            ch["last_kind"] = "reloaded"                 # 0.95.2: --status no longer shows an old failure after a reload
             ch["next_reload"] = now + random.uniform(*RELOAD)
             ch["reloads"] = int(st.get("reloads") or 0) + 1
         else:

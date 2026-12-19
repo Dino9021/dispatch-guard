@@ -211,11 +211,21 @@ async function readIn(inp, c, t, base) {
 async function reload(inp) {
   const c = await checkBrowser(inp);
   if (c.kind) return c;
-  const t = await ownTab(inp, c.live, false);
+  // 0.95.2: its own tab gone -> ONE new background tab, and its id goes back (as a read does). Measured 2026-12-19 on
+  // M9400: a reader whose account was not the current one never read, so nothing ever replaced its closed tab and
+  // every keep-alive answered no-tab. Its first load is the keep-alive. Another tab is still never touched.
+  const t = await ownTab(inp, c.live, true);
   if (!t) return { kind: 'no-tab', browser_id: c.live };
+  const base = { browser_id: c.live, target_id: t.id };
+  if (!t.webSocketDebuggerUrl) return Object.assign({ kind: 'not-loaded' }, base);
   const s = session(t.webSocketDebuggerUrl);
   try {
     await s.ready;
+    if (t.id !== inp.target_id) {
+      if (!(await loaded(s, inp.base))) return Object.assign({ kind: 'not-loaded' }, base);
+      await nameTab(s);
+      return Object.assign({ kind: 'reloaded', opened: true }, base);
+    }
     if (await evaluate(s, 'document.hasFocus()') === true) return { kind: 'focused', browser_id: c.live, target_id: t.id };
     await s.send('Page.reload', { ignoreCache: false });
     await sleep(500);

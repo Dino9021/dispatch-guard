@@ -463,9 +463,14 @@ def part1_readers():
     check(r == "reload" and started == ["--web-reload"] and m4.get("reload_key") == kb,
           "keep-alive picks the reader that is due, another account's included")
     seen = []
-    W.reload_run(s4, now=now, runner=lambda md, i: seen.append(i) or {"kind": "reloaded"}, cfg_json=cj4)
+    W.reload_run(s4, now=now, runner=lambda md, i: seen.append(i) or {"kind": "reloaded", "target_id": "TNEW",
+                                                                        "opened": True}, cfg_json=cj4)
     check(seen and seen[0]["port"] == 9401 and W.load_state(s4, kb)["next_reload"] - now >= 25 * 60,
           "the reload child reloads THAT reader (M9401) and sets its next reload")
+    check(W.load_state(s4, kb).get("target_id") == "TNEW" and any("its own tab was gone; opened one" in l
+                                                               for l in log_lines(s4)),
+          "a tab the keep-alive had to open becomes that reader's own tab, and the log says so")
+    check(W.load_state(s4, kb).get("last_kind") == "reloaded", "after a good reload --status no longer shows an old failure")
 
     # verdict: the stored figure of another account is no figure
     s5, c5, cj5 = fresh("py-verdict")
@@ -658,8 +663,20 @@ def part2():
         time.sleep(0.5)
         check(r.get("kind") == "reloaded" and (title(first) or "").startswith("dispatch-guard 用量 usage"),
               "reload: the tab reloads and keeps its name (%r)" % title(first))
-        check(call("reload", target_id="no-such-target").get("kind") == "no-tab",
-              "reload never touches another tab")
+        # 0.95.2: the keep-alive of a reader whose tab is gone opens ONE own tab (a non-current account's reader never
+        # reads, so nothing else would) - and still never touches another tab.
+        pages0 = {x["id"]: x["url"] for x in get(PORT, "/json/list") if x["type"] == "page"}
+        r = call("reload", target_id="no-such-target")
+        pages1 = {x["id"]: x["url"] for x in get(PORT, "/json/list") if x["type"] == "page"}
+        new_ids = set(pages1) - set(pages0)
+        check(r.get("kind") == "reloaded" and r.get("opened") is True and new_ids == {r.get("target_id")}
+              and all(pages1.get(k) == v for k, v in pages0.items()),
+              "reload with its own tab gone: exactly one new tab, its id returned, every other tab untouched (%r)"
+              % r.get("kind"))
+        r2 = call("reload", target_id=r.get("target_id"))
+        n3 = len([x for x in get(PORT, "/json/list") if x["type"] == "page"])
+        check(r2.get("kind") == "reloaded" and not r2.get("opened") and r2.get("target_id") == r.get("target_id")
+              and n3 == len(pages1), "the next keep-alive reloads that tab - no further tab")
     finally:
         if os.name == "nt":             # kill() ends chrome.exe alone; its children must go too
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
