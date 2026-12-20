@@ -33,6 +33,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.95.5
+
+- **browser skill 的 `newTab` 改用分頁編號找自己的分頁**（DispatchGuard-Win 審 0.95.4 時指出；擁有者 2026-12-20 選「甲 現在修，
+  改用分頁編號比對」）。0.95.4 的 `newTab` 抓「下一個冒出來的分頁」，同時有彈出視窗或同一角色另一支程式在開分頁時會抓錯，之後
+  `page.close()` 就關到別的分頁（違反第 4 條）。實測 2026-12-20，每次都讓另一個分頁同時開：舊寫法 10 次抓錯 6 次，比對
+  `Target.createTarget` 回傳的編號 10 次 0 次抓錯，視窗全程維持縮小。只改文件（英文、中文）。
+
+---
+
 ## 0.95.4
 
 - **browser skill：開分頁改用背景分頁 `newTab(browser)`，不再用 `newPage()`**（擁有者 2026-12-20 回報 M9402 一直跳出來，選
@@ -4308,6 +4317,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.95.5
+
+- **browser skill: `newTab` finds its tab by id** (DispatchGuard-Win's review of 0.95.4; owner 2026-12-20 chose
+  「甲 現在修，改用分頁編號比對」). 0.95.4's `newTab` took "the next new tab", so a popup or a second script of the same
+  role opening a tab at that moment was returned instead, and `page.close()` then closed a tab that was not ours
+  (rule 4). Measured 2026-12-20 with another tab opening at the same moment every time: the old helper returned the
+  other tab 6 times in 10; matching the id `Target.createTarget` returns, 0 in 10, the window minimized throughout.
+  Docs only (en + zh).
 
 ---
 

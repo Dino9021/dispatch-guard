@@ -43,7 +43,7 @@
    await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
    ```
    只有擁有者必須操作時（登入、人機驗證）才還原（`$B restore <埠號> --role <你的角色>`），做完再縮回去。Playwright 測試：用無視窗模式（Playwright 的預設）；一定要有視窗的，同樣縮到最小。
-   **透過 CDP 操作瀏覽器時，開分頁一律用 `newTab(browser)`（見〈操作〉），絕不用 `newPage()`。** Playwright 的 `newPage()` 會把縮小的視窗還原、顯示在螢幕上；用 CDP 的 `Target.createTarget` 加 `background: true` 開的分頁，視窗維持縮小，網頁照樣載入、照樣能操作。2026-12-20 在 macOS 27.3、Chrome 159 實測（`Memory/tasks/20261220-074500-newtab-unminimize/findings.md`）：`newPage()` 兩次都讓縮小狀態從 `true` 變 `false`；`background: true` 開了五個分頁並各自瀏覽，全程維持 `true`。
+   **透過 CDP 操作瀏覽器時，開分頁一律用 `newTab(browser)`（見〈操作〉），絕不用 `newPage()`。** Playwright 的 `newPage()` 會把縮小的視窗還原、顯示在螢幕上；用 CDP 的 `Target.createTarget` 加 `background: true` 開的分頁，視窗維持縮小，網頁照樣載入、照樣能操作。2026-12-20 在 macOS 27.3、Chrome 159 實測（`Memory/tasks/20261220-074500-newtab-unminimize/findings.md`）：`newPage()` 兩次都讓縮小狀態從 `true` 變 `false`；`background: true` 開了五個分頁並各自瀏覽，全程維持 `true`。`newTab` 用 `Target.createTarget` 回傳的分頁編號找自己的分頁，不抓「下一個冒出來的分頁」：同時有另一個分頁在開時，抓下一個 `page` 事件的寫法 10 次有 6 次抓到別人的分頁，比對編號 10 次 0 次抓錯（0.95.5）。
 10. **Playwright 啟動 Chromium 一律開沙箱**（擁有者 2026-12-20：「把 Playwright 一律開沙箱寫進 browser skill」）。沒有特別設定時，Playwright 啟動 Chromium 會加上 `--no-sandbox`（playwright-core 1.63.0：`if (options.chromiumSandbox !== true) chromeArguments.push("--no-sandbox")`）。在 macOS 上，沒有沙箱的分頁程序一收到早期的滑鼠事件就會連上 WindowServer，程序結束後那個連接埠不會還回來。每個測試都會開一個新的分頁程序，所以每個測試約漏 1 個。2026-12-19 在 macOS 27.3、無視窗模式、4 個 worker 實測：每個測試從約 1 個降到約 0 個；某個專案的 196 個測試開沙箱後全部通過，每個測試 2.0 → 0.35（`Memory/tasks/20261219-125631-browser-auto-minimize/findings.md`〈Cause found〉）。
     - 測試：在 `playwright.config.*` 寫 `use: { launchOptions: { chromiumSandbox: true } }`。自己寫了 `launchOptions` 的 project 會整份取代最上層那份（Playwright 合併 `use` 只合併一層），所以那個 project 的 `launchOptions` 也要加 `chromiumSandbox: true`。
     - 自己啟動瀏覽器的腳本（只限第 1 條允許的情況）：`chromium.launch({ chromiumSandbox: true })`。
@@ -86,10 +86,18 @@ const { chromium } = require('playwright-core');
 async function newTab(browser) {   // 在背景開你自己的分頁：newPage() 會把縮小的視窗還原（第 9 條）
   const ctx = browser.contexts()[0];
   const s = await browser.newBrowserCDPSession();
-  const [page] = await Promise.all([ctx.waitForEvent('page'),
-    s.send('Target.createTarget', { url: 'about:blank', background: true })]);
+  const { targetId } = await s.send('Target.createTarget', { url: 'about:blank', background: true });
   await s.detach();
-  return page;
+  for (let i = 0; i < 100; i++) {          // 用分頁編號找，不抓「下一個冒出來的分頁」（第 4 條）
+    for (const p of ctx.pages()) {
+      const c = await ctx.newCDPSession(p);
+      const { targetInfo } = await c.send('Target.getTargetInfo');
+      await c.detach();
+      if (targetInfo.targetId === targetId) return p;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('newTab: tab ' + targetId + ' did not appear');
 }
 
 (async () => {

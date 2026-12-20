@@ -45,7 +45,7 @@ Ranges are per machine: `browser_ports` in `~/.claude/dispatch-guard/config.json
    await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
    ```
    Restore it (`$B restore <port> --role <you>`) only while the owner must act - a sign-in, a human check - and minimize it again after. Playwright test runs: headless (Playwright's default); a run that must be headed minimizes its windows the same way.
-   **Open a tab with `newTab(browser)` (under "Driving"), never `newPage()`, in a browser over CDP.** Playwright's `newPage()` un-minimizes the window and shows it on screen; a tab opened with CDP `Target.createTarget` and `background: true` leaves it minimized, and the page loads and works the same. Measured 2026-12-20 on macOS 27.3, Chrome 159 (`Memory/tasks/20261220-074500-newtab-unminimize/findings.md`): `newPage()` minimized `true -> false` twice; `background: true` stayed `true` through five tabs and their navigations.
+   **Open a tab with `newTab(browser)` (under "Driving"), never `newPage()`, in a browser over CDP.** Playwright's `newPage()` un-minimizes the window and shows it on screen; a tab opened with CDP `Target.createTarget` and `background: true` leaves it minimized, and the page loads and works the same. Measured 2026-12-20 on macOS 27.3, Chrome 159 (`Memory/tasks/20261220-074500-newtab-unminimize/findings.md`): `newPage()` minimized `true -> false` twice; `background: true` stayed `true` through five tabs and their navigations. `newTab` finds its tab by the id `Target.createTarget` returns, not as "the next new tab": with another tab opening at the same moment, taking the next `page` event returned the other tab 6 times in 10, matching the id 0 in 10 (0.95.5).
 10. **Playwright always launches Chromium with its sandbox on** (owner 2026-12-20: 「把 Playwright 一律開沙箱寫進 browser skill」). Unless told otherwise, Playwright launches Chromium with `--no-sandbox` (playwright-core 1.63.0: `if (options.chromiumSandbox !== true) chromeArguments.push("--no-sandbox")`). On macOS an unsandboxed renderer that receives an early mouse event connects to WindowServer, and the port is not given back when the renderer exits. Every test gets a new renderer, so that is about one port per test. Measured 2026-12-19 on macOS 27.3, headless, 4 workers: about 1 -> about 0 ports per test; one project's 196 tests all passed with the sandbox on, 2.0 -> 0.35 per test (`Memory/tasks/20261219-125631-browser-auto-minimize/findings.md`, "Cause found").
     - Test runs, in `playwright.config.*`: `use: { launchOptions: { chromiumSandbox: true } }`. A project that sets its own `launchOptions` replaces the top-level one whole (Playwright merges `use` one key deep), so that project's `launchOptions` needs `chromiumSandbox: true` too.
     - A script that launches a browser itself (only where rule 1 allows it): `chromium.launch({ chromiumSandbox: true })`.
@@ -88,10 +88,18 @@ const { chromium } = require('playwright-core');
 async function newTab(browser) {   // your own tab, opened in the background: newPage() un-minimizes the window (rule 9)
   const ctx = browser.contexts()[0];
   const s = await browser.newBrowserCDPSession();
-  const [page] = await Promise.all([ctx.waitForEvent('page'),
-    s.send('Target.createTarget', { url: 'about:blank', background: true })]);
+  const { targetId } = await s.send('Target.createTarget', { url: 'about:blank', background: true });
   await s.detach();
-  return page;
+  for (let i = 0; i < 100; i++) {          // find the tab by its id, not "the next new tab" (rule 4)
+    for (const p of ctx.pages()) {
+      const c = await ctx.newCDPSession(p);
+      const { targetInfo } = await c.send('Target.getTargetInfo');
+      await c.detach();
+      if (targetInfo.targetId === targetId) return p;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('newTab: tab ' + targetId + ' did not appear');
 }
 
 (async () => {
