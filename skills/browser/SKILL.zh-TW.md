@@ -30,8 +30,8 @@
    - **M**：每個分頁變成 `閒置`，瀏覽器**留著不關**、保持登入，等下一個持有者 `claim`。工具絕不關 M 瀏覽器（擁有者 2026-12-04：「改成用完不要關閉吧! 留著，沒用到的改成閒置，不要開開關關的」；0.84.5 曾改成用完就關，0.84.7 撤回）。只有持有者能釋放；其他人會被拒絕。閒置的視窗不用提示擁有者。
    - **A**：會關掉。
 6. **一個角色只用一個 M 瀏覽器：其他網站都在裡面開分頁，不要再開瀏覽器**（擁有者 2026-12-12）。一個 profile 可以同時登入好幾個
-   網站（Google、Microsoft……），所以下一個網站就在你已經持有的瀏覽器裡登入，在 `run` 的腳本裡用 `browser.contexts()[0].newPage()`
-   開分頁。要指名編號：`--port <n>` 或 `--note <文字>`，工具絕不替你挑 M 編號；`--note` 記下擁有者在那裡登入了什麼。
+   網站（Google、Microsoft……），所以下一個網站就在你已經持有的瀏覽器裡登入，在 `run` 的腳本裡用 `newTab(browser)`（見〈操作〉）
+   在背景開分頁。要指名編號：`--port <n>` 或 `--note <文字>`，工具絕不替你挑 M 編號；`--note` 記下擁有者在那裡登入了什麼。
    同一個角色已經持有另一個 M 瀏覽器時，`open --kind M` 和 `claim` 會拒絕。只有同一個網站要登入第二個帳號、又不能跟第一個同時登入時，
    才加 `--second "<原因>"`（記在 `browsers/second-m.log`）。
 7. **A 瀏覽器需要 `--scratch <你的暫存資料夾>`**，也就是你的 prompt 第 8 條或 SessionStart 提示給的路徑。profile 會在那裡全新建立。`release` 印出 `profile ready for cleanup: <路徑>` 之後，用 `scratch_clean.py` 刪那個路徑；如果印的是 `STILL IN USE`，就不要清。
@@ -43,6 +43,7 @@
    await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
    ```
    只有擁有者必須操作時（登入、人機驗證）才還原（`$B restore <埠號> --role <你的角色>`），做完再縮回去。Playwright 測試：用無視窗模式（Playwright 的預設）；一定要有視窗的，同樣縮到最小。
+   **透過 CDP 操作瀏覽器時，開分頁一律用 `newTab(browser)`（見〈操作〉），絕不用 `newPage()`。** Playwright 的 `newPage()` 會把縮小的視窗還原、顯示在螢幕上；用 CDP 的 `Target.createTarget` 加 `background: true` 開的分頁，視窗維持縮小，網頁照樣載入、照樣能操作。2026-12-20 在 macOS 27.3、Chrome 159 實測（`Memory/tasks/20261220-074500-newtab-unminimize/findings.md`）：`newPage()` 兩次都讓縮小狀態從 `true` 變 `false`；`background: true` 開了五個分頁並各自瀏覽，全程維持 `true`。
 10. **Playwright 啟動 Chromium 一律開沙箱**（擁有者 2026-12-20：「把 Playwright 一律開沙箱寫進 browser skill」）。沒有特別設定時，Playwright 啟動 Chromium 會加上 `--no-sandbox`（playwright-core 1.63.0：`if (options.chromiumSandbox !== true) chromeArguments.push("--no-sandbox")`）。在 macOS 上，沒有沙箱的分頁程序一收到早期的滑鼠事件就會連上 WindowServer，程序結束後那個連接埠不會還回來。每個測試都會開一個新的分頁程序，所以每個測試約漏 1 個。2026-12-19 在 macOS 27.3、無視窗模式、4 個 worker 實測：每個測試從約 1 個降到約 0 個；某個專案的 196 個測試開沙箱後全部通過，每個測試 2.0 → 0.35（`Memory/tasks/20261219-125631-browser-auto-minimize/findings.md`〈Cause found〉）。
     - 測試：在 `playwright.config.*` 寫 `use: { launchOptions: { chromiumSandbox: true } }`。自己寫了 `launchOptions` 的 project 會整份取代最上層那份（Playwright 合併 `use` 只合併一層），所以那個 project 的 `launchOptions` 也要加 `chromiumSandbox: true`。
     - 自己啟動瀏覽器的腳本（只限第 1 條允許的情況）：`chromium.launch({ chromiumSandbox: true })`。
@@ -81,9 +82,19 @@ $B unlock                                                    # 只有拒絕訊�
 ```js
 // my-script.cjs
 const { chromium } = require('playwright-core');
+
+async function newTab(browser) {   // 在背景開你自己的分頁：newPage() 會把縮小的視窗還原（第 9 條）
+  const ctx = browser.contexts()[0];
+  const s = await browser.newBrowserCDPSession();
+  const [page] = await Promise.all([ctx.waitForEvent('page'),
+    s.send('Target.createTarget', { url: 'about:blank', background: true })]);
+  await s.detach();
+  return page;
+}
+
 (async () => {
   const browser = await chromium.connectOverCDP(process.env.BROWSER_ENDPOINT);
-  const page = await browser.contexts()[0].newPage();   // 你自己的分頁
+  const page = await newTab(browser);                    // 你自己的分頁
   await page.goto('https://example.com');
   // ……工作……
   await page.close();                                    // 只關自己的分頁

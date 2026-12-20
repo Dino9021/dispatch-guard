@@ -33,6 +33,15 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.95.4
+
+- **browser skill：開分頁改用背景分頁 `newTab(browser)`，不再用 `newPage()`**（擁有者 2026-12-20 回報 M9402 一直跳出來，選
+  「甲 先驗證再修」）。原本第 6 條和〈操作〉的範例都教 `browser.contexts()[0].newPage()`；2026-12-20 在 macOS 27.3 實測，它會把
+  縮小的視窗還原、顯示在螢幕上（兩次都是），違反第 9 條。改用 CDP `Target.createTarget` 加 `background: true`，視窗維持縮小，
+  網頁照常載入。第 9 條加一句說明，範例換成 `newTab` 輔助函式，`open` 拒絕第二個 M 瀏覽器時的訊息也改指向它。
+
+---
+
 ## 0.95.3
 
 - **browser skill 第 10 條：Playwright 啟動 Chromium 一律開沙箱**（擁有者 2026-12-20：「把 Playwright 一律開沙箱寫進 browser
@@ -4299,6 +4308,16 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.95.4
+
+- **browser skill: open tabs in the background with `newTab(browser)`, not `newPage()`** (owner 2026-12-20 reported M9402
+  jumping up, and chose 「甲 先驗證再修」). Rule 6 and the "Driving" example taught `browser.contexts()[0].newPage()`;
+  measured 2026-12-20 on macOS 27.3, it un-minimizes the window and shows it on screen (both times), against rule 9.
+  CDP `Target.createTarget` with `background: true` leaves the window minimized and the page loads as usual. Rule 9
+  gains a sentence, the example uses a `newTab` helper, and `open`'s refusal of a second M browser points at it.
 
 ---
 

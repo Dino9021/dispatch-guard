@@ -571,7 +571,7 @@ function guardSecondM(g, role, port, a, verb) {
   if (a.second === undefined) {
     refuse(role + ' already holds M' + h.port + (h.note ? ' (' + h.note + ')' : '') + '. One role keeps ALL its sites as TABS of its '
       + 'one M browser: sign in to this site there too, and open it from your script with '
-      + '"run ' + h.port + ' --role ' + role + ' <script>" and `await browser.contexts()[0].newPage()`. A new session of ' + role
+      + '"run ' + h.port + ' --role ' + role + ' <script>" and a background tab (`newTab(browser)`, browser skill "Driving"; not newPage(), which un-minimizes the window). A new session of ' + role
       + ' simply carries on with M' + h.port + '. If you are done with M' + h.port + ', "release ' + h.port + ' --role ' + role
       + '" it first. A second M browser only when the same site needs another account that cannot sign in beside the '
       + 'first: add --second "<why>".');

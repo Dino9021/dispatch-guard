@@ -361,7 +361,7 @@ def main():
             # --- 0.90.0: one role, one M browser - its other sites are tabs (owner 2026-12-12, option A)
             r = tool("open", "--kind", "M", "--role", "G2", "--port", 9381, "--note", "other-site")
             refused(r, "already holds M9380")
-            assert "--second" in r.stderr and "newPage()" in r.stderr, r.stderr
+            assert "--second" in r.stderr and "newTab(browser)" in r.stderr, r.stderr
             assert "9381" not in registry(), registry().keys()
             r = tool("open", "--kind", "M", "--role", "G3", "--port", 9381, "--note", "g3-site")
             assert r.returncode == 0 and "opened M9381" in r.stdout, (r.stdout, r.stderr)
