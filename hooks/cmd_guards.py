@@ -79,6 +79,8 @@ GUARD_DEFAULTS = {
     "guard_codex_account": True,        # deny once per agent: a Codex call naming no account while CodexSwitch has some
     # 0.78.0, ADR Memory/tasks/20261112-074900-wake-checkin-enforced: owner 「強制」.
     "guard_wake_checkin": True,         # deny once: first write/commit after a resume, until checked in
+    # 0.96.0, ADR Memory/tasks/20261222-213623-claude-mem-restart-lock: owner 「其他人…就不要處理」.
+    "guard_claude_mem_restart": True,   # deny: a 2nd session's claude-mem restart/stop within 5 min of the 1st
 }
 
 # ⭐ HOW FRESH A PEER'S HEARTBEAT MUST BE to count it as live, in minutes. The gate touches
@@ -1655,6 +1657,105 @@ def ws_screen(level, n, stop):
             "back in to reset it." % (n, WS_LIMIT, stop))
 
 
+# ------------------------------------------------- one claude-mem restart at a time (0.96.0)
+# ADR Memory/tasks/20261222-213623-claude-mem-restart-lock/. The registration itself lives in claude_mem_check.
+
+_CM_RUNNERS = frozenset(("npx", "bunx", "pnpx"))
+_CM_EXEC = frozenset(("npm", "pnpm", "yarn"))
+_CM_NODES = frozenset(("node", "bun"))
+_CM_SCRIPTS = ("worker-service.cjs", "claude-mem-launcher.cjs")
+
+
+def _cm_words(seg):
+    import shlex
+    # PowerShell: the call operator (`& npx ...`), and `C:\x\y`, whose backslashes a posix split would eat.
+    seg = re.sub(r"\\(?=\w|\.)", "/", re.sub(r"^&\s*", "", seg))
+    try:
+        return shlex.split(seg, posix=True)
+    except ValueError:
+        return seg.split()
+
+
+def _cm_base(word):
+    w = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    for ext in (".exe", ".cmd", ".ps1"):
+        if w.endswith(ext):
+            return w[:-len(ext)]
+    return w
+
+
+def _cm_pkg(word):
+    """`claude-mem`, `claude-mem@latest`, `claude-mem@17.17.0` - and nothing else."""
+    return re.match(r"^claude-mem(?:@[\w.^~<>=*-]+)?$", word.lower()) is not None
+
+
+def claude_mem_lifecycle(command):
+    """'restart' or 'stop' when a segment's COMMAND runs claude-mem with that subcommand, else None (ADR D1).
+
+    ⛔ Only the command word counts: `grep "claude-mem restart" log` must neither be refused nor register (review N3)."""
+    for seg in segments(command):
+        w = _cm_words(bare(seg))
+        if not w:
+            continue
+        head, rest = _cm_base(w[0]), None
+        if head == "claude-mem":
+            rest = w[1:]
+        elif head in _CM_RUNNERS or (head in _CM_EXEC and len(w) > 1 and w[1] in ("exec", "dlx", "x")):
+            i = 1 if head in _CM_RUNNERS else 2
+            while i < len(w) and w[i].startswith("-"):
+                i += 1
+            if i < len(w) and _cm_pkg(w[i]):
+                rest = w[i + 1:]
+        elif head in _CM_NODES:
+            i = 1
+            while i < len(w) and w[i].startswith("-"):
+                i += 1
+            if i < len(w) and _cm_base(w[i]) in _CM_SCRIPTS:
+                rest = w[i + 1:]
+        if rest is None:
+            continue
+        rest = [a for a in rest if not a.startswith("-")]
+        if rest and rest[0] == "worker":
+            rest = rest[1:]
+        if rest and rest[0] in ("restart", "stop"):
+            return rest[0]
+    return None
+
+
+def g_claude_mem_restart(payload, ctx, segs):
+    """A second session's claude-mem restart/stop within 5 minutes of the first: refused (ADR D1-D8)."""
+    what = claude_mem_lifecycle(command_of(payload))
+    if not what:
+        return None
+    import claude_mem_check as C
+    cfg = ctx.get("cfg") or {}
+    enabled = _truthy(cfg.get("guard_claude_mem_restart"), GUARD_DEFAULTS["guard_claude_mem_restart"])
+    sid = ctx.get("sid") or payload.get("session_id") or ""
+    rdir = C.restart_dir()
+    word, rec = C.restart_claim(rdir, sid, what, "agent", peek=not enabled)
+    if word == "error":
+        ctx["log"]("CLAUDE-MEM-RESTART error (registration not usable) - allowed: %s sid=%s" % (what, sid))
+        return None
+    if word != "held":
+        if enabled:
+            ctx["log"]("CLAUDE-MEM-RESTART %s: %s sid=%s" % (word, what, sid))
+        return None
+    at = float(rec.get("at") or 0)
+    until = time.strftime("%H:%M:%S", time.localtime(at + C.RESTART_WINDOW))
+    msg = ("dispatch gate: REFUSED - claude-mem is already being restarted: session %s registered `claude-mem %s` at "
+           "%s (%d s ago) in %s. Only one session restarts claude-mem at a time (several restarts at once crashed the "
+           "VS Code extension host on 2026-12-22). Do NOT restart or stop it yourself. Wait about a minute, then run "
+           "`npx claude-mem status`. `claude-mem start` is allowed: it starts a stopped worker and never restarts a "
+           "live one. If the worker is still down after %s, you may restart it then. If claude-mem's log says the "
+           "login \"reached its time limit\", no restart can help: tell the owner to /login."
+           % (rec.get("session") or "?", rec.get("what") or "restart",
+              time.strftime("%H:%M:%S", time.localtime(at)), max(0, int(time.time() - at)),
+              os.path.join(rdir, C.RESTART_FILE), until))
+    screen = ("dispatch-guard: another session is already restarting claude-mem; this session's restart was refused "
+              "(allowed again after %s)." % until)
+    return _v(DENY, "guard_claude_mem_restart", msg, screen)
+
+
 # ⭐ THE TABLE IS THE GUARD LIST. Ordered most-damaging first, and the first verdict wins:
 # one refusal an agent can act on beats four it has to unpick. Deleting an entry disables
 # that guard completely, which is how the checks in Tools/Debug/test_guards.py mutation-test
@@ -1679,6 +1780,9 @@ GUARDS = (
     # 0.91.0: the account question first - a refused call needs no usage verdict.
     ("guard_codex_account", g_codex_account),
     ("codex_gate", g_codex_gate),
+    # 0.96.0 ADR 20261222-213623 D8: after EVERY refusing guard (a refused command must not register and hold the
+    # other sessions off with nothing restarted), before the relative-cd WARNING (which would win first).
+    ("guard_claude_mem_restart", g_claude_mem_restart),
     ("guard_relative_cd", g_relative_cd),
 )
 

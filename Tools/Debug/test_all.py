@@ -53,6 +53,8 @@ CHECKS = [
     ("claude-mem threshold", [os.path.join(DEBUG_DIR, "test_claude_mem_check.py")]),
     # 0.95.0: claude-mem lost-sign-in repair on FAKE logs; `security` and the launcher are recorders.
     ("claude-mem heal", [os.path.join(DEBUG_DIR, "test_claude_mem_heal.py")]),
+    # 0.96.0: one claude-mem restart at a time; the registration folder is redirected into scratch (ADR D9).
+    ("claude-mem restart", [os.path.join(DEBUG_DIR, "test_claude_mem_restart.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),
@@ -230,6 +232,9 @@ def main():
                                         DISPATCH_GUARD_CLI_FALLBACK="0",
                                         # 0.95.0: no gate under test checks or restarts the REAL claude-mem
                                         DISPATCH_GUARD_CLAUDE_MEM_HEAL="0",
+                                        # 0.96.0: no gate under test reads or writes the REAL restart registration
+                                        DISPATCH_GUARD_CLAUDE_MEM_RESTART_DIR=os.path.join(
+                                            DEBUG_DIR, "scratch", "claude-mem-restart-reg"),
                                         # 0.91.0: no real CodexSwitch registry reaches the gate
                                         CODEXSWITCH_ROOT=os.path.join(DEBUG_DIR, "scratch",
                                                                       "no-codexswitch-root")))

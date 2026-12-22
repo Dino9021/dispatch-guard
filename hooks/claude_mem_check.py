@@ -517,8 +517,13 @@ def heal(sdir, now=None, ddir=None, security=None, run=None, exe=None, repair=Tr
                       "then `claude-mem start`.", now, HEAL_TELL_EVERY)
             else:
                 exe = exe or launcher()
+                # 0.96.0 ADR 20261222-213623 D5: claim the one-per-machine restart registration right before acting.
+                # Production sdir is heal_dir(), the same folder the gate's guard uses (restart_dir()).
+                claim = restart_claim(sdir, HEAL_SESSION, "stop+start", "heal", now)[0] if exe else None
                 if not exe:
                     out = "no-launcher"
+                elif claim == "held":
+                    out = "deferred"
                 else:
                     a = _run_launcher(exe, "stop", run)
                     b = _run_launcher(exe, "start", run)
@@ -530,6 +535,117 @@ def heal(sdir, now=None, ddir=None, security=None, run=None, exe=None, repair=Tr
                           "stopped and started again automatically.", now)
     _write(sdir, HEAL_STATE, st)
     return out
+
+
+# ------------------------------------------------------------ one restart at a time (0.96.0)
+# ADR Memory/tasks/20261222-213623-claude-mem-restart-lock/ (owner 2026-12-22: 「做一個登記或 flag 檔，要幫忙重開
+# claude-mem 的人先去登記或建立那個檔，其他人根據那個檔案的時間估算如果是最近建立的就代表有人在處理了，就不要處理」).
+# Five sessions restarted claude-mem within two minutes on 2026-12-22 and the VS Code extension host crashed 27 ms
+# after the last forced shutdown. One registration file per machine; the gate's guard_claude_mem_restart and the heal
+# above both claim it before they restart or stop the worker.
+
+RESTART_FILE = "claude-mem-restart.json"
+RESTART_LOCK = "claude-mem-restart.lock"
+RESTART_WINDOW = 300          # seconds a registration holds other sessions off (ADR D7)
+RESTART_LOCK_STALE = 30
+RESTART_SKEW = 60             # a record this far ahead of the reader's clock is still fresh
+RESTART_RETRY = 1.0           # seconds to retry a busy file before failing open
+HEAL_SESSION = "dispatch-guard-heal"
+
+
+def restart_dir(env=None):
+    """Where the registration lives: DISPATCH_GUARD_CLAUDE_MEM_RESTART_DIR (tests), else heal_dir() (ADR D9)."""
+    env = os.environ if env is None else env
+    return env.get("DISPATCH_GUARD_CLAUDE_MEM_RESTART_DIR", "").strip() or heal_dir()
+
+
+def restart_read(rdir, now=None):
+    """The registration if it is FRESH (inside the window), else None. An OSError other than "not there" is raised:
+    on Windows a file somebody is removing cannot be opened, and that is "busy", never "absent"."""
+    now = now or time.time()
+    try:
+        with open(os.path.join(rdir, RESTART_FILE), encoding="utf-8") as f:
+            rec = json.load(f)
+        at = float(rec.get("at"))
+    except (FileNotFoundError, NotADirectoryError, ValueError, TypeError, AttributeError):
+        return None
+    # ⛔ `now` was read BEFORE the file, so a record published in between is a few ms "in the future" and is fresh.
+    return rec if -RESTART_SKEW <= now - at < RESTART_WINDOW else None
+
+
+def _publish(rdir, rec):
+    """Create the registration WITH its content in one step: write a private temp file, hard-link it into place.
+
+    ⛔ Never O_EXCL-then-write: a reader in between sees an empty file, takes it for garbage and replaces it (ADR review
+    B1). os.link fails when the target exists, so exactly one creator wins. Raises FileExistsError when it lost."""
+    tmp = os.path.join(rdir, "%s.%d.%d.tmp" % (RESTART_FILE, os.getpid(), int(time.time() * 1e6)))
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    try:
+        os.link(tmp, os.path.join(rdir, RESTART_FILE))
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _claim_once(rdir, new, now):
+    """One try to register. True = registered; False or an OSError = somebody else is at it, look again."""
+    path, lock = os.path.join(rdir, RESTART_FILE), os.path.join(rdir, RESTART_LOCK)
+    try:
+        _publish(rdir, new)
+        return True
+    except FileExistsError:
+        pass
+    # A file is there but not fresh (stale, garbled, far future) - or another session published a moment ago.
+    try:
+        os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        if time.time() - os.path.getmtime(lock) >= RESTART_LOCK_STALE:
+            os.remove(lock)
+        return False
+    try:
+        # ⛔ Remove only a file seen to exist under the mutex: one published after an "absent" read is a fresh one.
+        if not os.path.exists(path) or restart_read(rdir, now) is not None:
+            return False
+        os.remove(path)
+        _publish(rdir, new)
+        return True
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+
+
+def restart_claim(rdir, sid, what, by, now=None, peek=False):
+    """Claim the one-per-machine restart registration. Returns (word, record):
+
+    claimed - this caller is now registered; own - a fresh registration of this same session (time NOT moved);
+    held - another session's fresh registration (record returned); free - peek only, nothing fresh is in the way;
+    error - the folder or file could not be used (the caller fails open, ADR D6).
+    ⚠ Any OSError is retried for RESTART_RETRY seconds first: on NTFS a file another session has open cannot be
+    removed, and failing open at once let 8 of 8 simultaneous sessions through (WIN review of 0.96.0)."""
+    now = now or time.time()
+    sid = str(sid or "")
+    new = {"at": now, "session": sid, "what": what, "by": by}
+    give_up = time.monotonic() + RESTART_RETRY
+    while True:
+        try:
+            rec = restart_read(rdir, now)
+            if rec is not None:
+                return ("own" if str(rec.get("session")) == sid else "held"), rec
+            if peek:
+                return "free", None
+            os.makedirs(rdir, exist_ok=True)
+            if _claim_once(rdir, new, now):
+                return "claimed", new
+        except OSError:
+            pass
+        if time.monotonic() >= give_up:
+            return "error", None
+        time.sleep(0.02)
 
 
 def heal_locked(sdir, **kw):

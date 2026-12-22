@@ -33,6 +33,30 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.96.0
+
+- **同一時間只讓一個 session 重開 claude-mem（新檢查 `guard_claude_mem_restart`）**（擁有者 2026-12-22：「做一個登記或 flag
+  檔，要幫忙重開 claude-mem 的人先去登記或建立那個檔，其他人根據那個檔案的時間估算如果是最近建立的就代表有人在處理了，就不要處理」）。
+  2026-12-22 claude-mem 的登入到期後，它的提示叫每個開著的 session 都去執行 `npx claude-mem restart`，兩分鐘內重開了 5 次；最後
+  一次強制收尾後 27 毫秒，VS Code 跑 Claude Code 的擴充主機當掉（code 11），那個視窗的 Claude 分頁全部斷線。只發生過一次，原因
+  沒有證實，擁有者決定先擋住這種同時重開。
+  - 每台電腦一個登記檔 `~/.claude/dispatch-guard/claude-mem-restart.json`。第一個執行 `claude-mem restart` 或 `stop` 的 session
+    會被放行，gate 同時替它登記；5 分鐘內其他 session 的 `restart`、`stop` 會被擋下，訊息寫明誰在幾點登記、一分鐘後用
+    `npx claude-mem status` 確認、幾點之後還沒好可以自己重開，以及登入過期時重開沒用、要請擁有者 /login。`start`、`status`
+    不擋。登記的 session 自己（含它的子代理）不擋。
+  - 認得的寫法：`claude-mem`（任何路徑）、`npx`/`bunx`/`pnpx`、`npm|pnpm exec|dlx`（可帶選項與 `@版本`）、`worker restart`
+    別名，以及用 `node`/`bun` 執行 `worker-service.cjs`、`claude-mem-launcher.cjs`。只看指令本身，`grep "claude-mem restart"`
+    這類只是提到的指令不算。PowerShell 的 `& npx …` 與沒加引號的 `C:\…` 路徑也認得。
+  - 登記檔一次寫好內容再放上去（硬連結），兩個 session 同時登記只會有一個成功；取代過期登記時有短暫的鎖。檔案暫時被別人
+    占用時最多重試 1 秒，還是不行才放行並記錄。開關關掉時不寫登記檔。0.95.0 的鑰匙圈自動修復也會先登記，別人正在重開時改為延後（記錄 `CLAUDE-MEM-HEAL deferred`）。
+  - Windows 審查時實測（NTFS，8 個程序同一瞬間登記，已有過期登記）：原本 300 輪中有 271 輪 8 個全部放行，修正後每輪都只放行 1 個。
+  - 沒有涵蓋：`cmd /c` 包起來的指令、`npx --package claude-mem …`、直接呼叫 claude-mem 的 HTTP 管理介面、用 `kill` 結束程式、人在終端機自己打的指令、claude-mem 自己內部的重開。
+  - ADR `Memory/tasks/20261222-213623-claude-mem-restart-lock/`。
+- **新增 `Tools/ShowClaudeCodePricing.sh`**：價格表腳本的 macOS / Linux 版（POSIX sh）。macOS 的 `/bin/sh` 和 `dash` 實測過，
+  真正的 Linux 機器還沒測。
+
+---
+
 ## 0.95.5
 
 - **browser skill 的 `newTab` 改用分頁編號找自己的分頁**（DispatchGuard-Win 審 0.95.4 時指出；擁有者 2026-12-20 選「甲 現在修，
@@ -4317,6 +4341,38 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.96.0
+
+- **One claude-mem restart at a time (new guard `guard_claude_mem_restart`)** (owner 2026-12-22: 「做一個登記或 flag 檔，
+  要幫忙重開 claude-mem 的人先去登記或建立那個檔，其他人根據那個檔案的時間估算如果是最近建立的就代表有人在處理了，就不要處理」).
+  On 2026-12-22, with claude-mem's login expired, its notice told every open session to run `npx claude-mem restart`:
+  five restarts ran within two minutes, and 27 ms after the last forced shutdown the VS Code extension host running
+  Claude Code crashed (code 11), disconnecting every Claude tab of that window. One occurrence, cause not proven; the
+  owner chose to stop the pile-up.
+  - One registration file per machine, `~/.claude/dispatch-guard/claude-mem-restart.json`. The first session to run
+    `claude-mem restart` or `stop` is let through and the gate registers it; for 5 minutes any other session's
+    `restart`/`stop` is refused, saying who registered when, to check `npx claude-mem status` after a minute, when it
+    may restart itself if the worker is still down, and that an expired login needs /login, not a restart. `start`
+    and `status` pass; the registering session itself (and its sub-agents) is never refused.
+  - Recognised: `claude-mem` by any path, `npx`/`bunx`/`pnpx` and `npm|pnpm exec|dlx` (options and `@version`
+    allowed), the `worker restart` alias, and `node`/`bun` running `worker-service.cjs` or `claude-mem-launcher.cjs`.
+    Only the command word counts: `grep "claude-mem restart"` is not a restart. PowerShell's `& npx ...` and an
+    unquoted `C:\...` path are recognised too.
+  - The record is published whole with a hard link, so of two sessions registering at once exactly one wins; stale
+    records are replaced under a short lock. A file somebody else has in use is retried for up to 1 second; only
+    then is the command allowed and the failure logged. With the
+    switch off nothing is registered. The 0.95.0 keychain repair registers too, and defers while another session is
+    restarting (logged `CLAUDE-MEM-HEAL deferred`).
+  - Measured in the Windows review (NTFS, 8 processes registering in the same instant over a stale record): all 8
+    got through in 271 of 300 rounds before the fix, exactly 1 in every round after it.
+  - Not covered: a command wrapped in `cmd /c`, `npx --package claude-mem ...`, claude-mem's HTTP admin endpoints, `kill` of the worker, commands a person types in a terminal,
+    claude-mem's own internal restarts.
+  - ADR `Memory/tasks/20261222-213623-claude-mem-restart-lock/`.
+- **New `Tools/ShowClaudeCodePricing.sh`**: the macOS / Linux version of the pricing-table script (POSIX sh). Tested
+  on macOS under `/bin/sh` and `dash`; not yet run on a real Linux machine.
 
 ---
 
