@@ -33,6 +33,26 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.97.0
+
+- **暫存碟不再無限長大：任務結束由 session 自己清，快滿時才由程式刪**（擁有者 2026-12-25：「我的想法是 plugin 有個 hook 或是什麼機制能讓
+  session 作業期間自己發現需要清暫存而自己去檢查哪些要留哪些可以刪除，然後執行清理」）。
+  - **更新後不會自動刪除任何東西。** 兩種自動刪除預設都是 `"list"`（只寫清單），要在這台電腦自己的 `config.json` 改成 `"delete"` 才會刪；
+    專案裡的設定檔不能打開它。
+  - **平常：** 設了 `scratch_root` 的電腦，session 寫下任務的 `HANDOFF.md` 或 `RESULT.md` 時，會收到那個任務留下的暫存清單（100 MiB 以上）
+    和處理步驟：證據先複製、要留的放標記、其餘刪掉。`scratch_note: false` 關掉。
+  - **快滿時：** 每小時檢查一次，暫存碟剩不到 30 GiB 就先通知每個 session，並在擁有者的畫面顯示一行。第一次通知滿一小時還是不足，而且設定為 `"delete"`，才從最久沒動的開始刪
+    3 天沒人碰的子任務暫存，直到剩 50 GiB。刪了 20 GiB 卻沒騰出空間時會停手並告訴你。沒有 session 在執行時，不會檢查也不會刪。
+  - **保留標記：** 在資料夾裡放一個名為 `.dispatch-guard-keep` 的空檔案就不會被刪，`scratch_clean.py` 也會拒絕刪它。
+  - **系統暫存資料夾：** `temp_expire_dirs` 可以列出要清的資料夾（預設沒有），7 天沒人碰的項目才整個刪；還有新檔案的資料夾整個不動。
+  - `scratch_clean.py` 新增 `--unit`，可以刪整個子任務資料夾（只限 `scratch_root` 底下）；遇到掛載在裡面的其他磁碟會停下，不會刪進去；
+    顯示的大小改成實際佔用的空間。
+  - 查看：`scratch_expire.py --status`、`--dry-run`（只列出、不刪）。
+  - **修正：** 用一個指令寫出很大的單行檔案（例如 50 KB 的壓縮 HTML）時，hook 會多花 8.7 秒檢查它是不是寫了 `HANDOFF.md`；現在不到 0.01 秒。
+  - ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`。
+
+---
+
 ## 0.96.0
 
 - **同一時間只讓一個 session 重開 claude-mem（新檢查 `guard_claude_mem_restart`）**（擁有者 2026-12-22：「做一個登記或 flag
@@ -4341,6 +4361,32 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.97.0
+
+- **The scratch disk no longer grows for ever: the session cleans its own task, and only a nearly full disk is cleaned by
+  the program** (owner 2026-12-25: 「我的想法是 plugin 有個 hook 或是什麼機制能讓 session 作業期間自己發現需要清暫存而自己去檢查
+  哪些要留哪些可以刪除，然後執行清理」).
+  - **Updating deletes nothing.** Both automatic deletions default to `"list"` (write a list only) and delete only after
+    you set `"delete"` in this machine's own `config.json`; a project's config file cannot switch it on.
+  - **Normally:** on a machine with `scratch_root` set, a session that writes its task's `HANDOFF.md` or `RESULT.md` gets
+    the list of scratch that task left (100 MiB or more) and the steps: copy evidence, mark what stays, delete the rest.
+    `scratch_note: false` turns it off.
+  - **Nearly full:** checked once an hour; under 30 GiB free, every session is told first and the owner sees one line on screen. Still low an
+    hour after the first notice, and set to `"delete"`: sub-task scratch nobody touched for 3 days goes, oldest first,
+    until 50 GiB are free. If deleting 20 GiB frees no space it stops and tells you. With no session running, nothing is
+    checked or deleted.
+  - **Keep marker:** an empty file named `.dispatch-guard-keep` in a folder keeps it; `scratch_clean.py` refuses it too.
+  - **System temp folders:** `temp_expire_dirs` lists folders to clean (none by default); an entry goes whole, after 7 days
+    untouched. A folder with anything newer in it is left alone.
+  - `scratch_clean.py --unit` deletes a whole sub-task folder (under `scratch_root` only); it stops at another disk mounted
+    inside instead of deleting into it; sizes shown are now the space really used.
+  - To look: `scratch_expire.py --status`, `--dry-run` (lists, deletes nothing).
+  - **Fixed:** a command that wrote a large one-line file (50 KB of minified HTML, for example) cost the hook 8.7 s of checking
+    whether it wrote a `HANDOFF.md`; now under 0.01 s.
+  - ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`.
 
 ---
 

@@ -188,6 +188,11 @@ DEFAULTS = {
     # Code's sign-in while the keychain item exists, stop and start it (owner: 「只要遇到發生這種情況就要立即修復」).
     # False: check and tell the owner, never repair.
     "claude_mem_heal": True,
+    # ⭐ 0.97.0 (ADR Memory/tasks/20261225-120541-cache-disk-expiry D3): a session that writes its task's HANDOFF.md or
+    # RESULT.md is told what scratch that task left on the scratch_root disk, and cleans it itself. False: never told.
+    # ⛔ The switches that DELETE are not here on purpose: hooks/scratch_expire.py reads them from the machine's own
+    # config only, so a repository's committed config cannot turn deletion on.
+    "scratch_note": True,
     # ⭐ ARM THE RESUME AUTOMATICALLY once there is something worth resuming. Default ON.
     # The one thing the owner cannot recover from is a run that ends with nobody having
     # armed anything - the handoff is on disk and nothing ever reads it. ⚠ Arming is
@@ -402,7 +407,7 @@ anything YOU dispatch in turn.
    `dispatch-protocol`.
 8. SCRATCH FILES GO IN THE TASK FOLDER: KEEP THE EVIDENCE, DELETE THE BUILD. Every
    intermediate file you write - probes, captured output, half-built scripts, fixtures -
-   goes under {scratch_where}<your-subtask>/{scratch_note}, never the system temp directory
+   goes under {scratch_where}<your-subtask>/{scratch_where_note}, never the system temp directory
    and never a path another sub-task also uses (<task> is your task folder's name; when
    this differs from the path in your work order, write where THIS says and state the path
    you used in your report). SCRATCH IS NEVER COMMITTED. KEEP THE
@@ -430,7 +435,8 @@ anything YOU dispatch in turn.
    RELATIVE `dir/*`: Claude Code stops that for the owner's approval and the run waits for a
    person. Write the directory absolutely, or `D=<dir> && rm -rf "${{D:?}}"/*`, in ONE command
    (PowerShell: Get-ChildItem <dir> | Remove-Item -Recurse -Force, never Remove-Item <dir>/*).
-   DELETE SCRATCH WITH THE TOOL, NOT `rm`: {scratch_clean} <path>... (each path whole), or
+   DELETE SCRATCH WITH THE TOOL, NOT `rm`: {scratch_clean} <path>... (each path whole; an empty
+   .dispatch-guard-keep file in a folder keeps it), or
    `--build <dir>` (only the build folders above), `--dry-run` first if unsure. It has no `rm` for
    Claude Code to stop on, never follows a link, refuses anything git tracks or outside a scratch
    folder, and its last line `scratch_clean: <n> deleted ...` is the evidence for your report (no
@@ -1574,7 +1580,7 @@ def prepend_head(cfg):
     return PREPEND.format(
         task_root=cfg["task_root"], plan_glob=cfg["plan_glob"],
         scratch_where=cfg.get("scratch_where") or "%s/<task>/scratch/" % cfg["task_root"],
-        scratch_note=cfg.get("scratch_note") or "",
+        scratch_where_note=cfg.get("scratch_where_note") or "",
         protocol_doc=cfg["protocol_doc"],
         max_model_price=cfg.get("max_model_price", DEFAULTS["max_model_price"]),
         price_list=price_sentence() or ("the table in %s" % model_pricing.FILENAME),
@@ -3462,6 +3468,44 @@ def maybe_auto_arm(root, sdir, cfg, folder, started, session_id=None, cwd=None):
 HANDOFF_SEEN = "handoff-written"      # state/<sid>.handoff-written: one task folder per line
 
 
+def task_file_written(cfg, tool, tool_input, name):
+    """The task folders whose <task_root>/<folder>/<name> this tool call wrote (see note_handoff_write for the rules)."""
+    text = ""
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        text = str((tool_input or {}).get("file_path") or "")
+    elif tool == "Bash":
+        # ⛔ ONLY A PATH THAT IMMEDIATELY FOLLOWS A REDIRECT COUNTS. The first rule was
+        # "HANDOFF.md anywhere and a `>` anywhere", and the round-2 review measured it
+        # recording a folder from `cat .../HANDOFF.md 2>&1`, from `> /dev/null`, from a `>`
+        # inside a grep pattern and from prose in a heredoc - one Stop then armed a finished
+        # task. `>` or `>>`, optional spaces and one quote, then the path, ending in HANDOFF.md.
+        # ⛔ No `>` inside the path: with one allowed, every `>` of a one-line HTML heredoc was tried against the whole
+        # rest of the line - 8.7 s for 50 KB, per name, and the hook is killed at 15 s (measured on Windows, 0.97.0).
+        cmd = str((tool_input or {}).get("command") or "")
+        text = " ".join(re.findall(r">>?\s*[\"']?([^\s>]+?" + re.escape(name) + r")(?=[\"'\s;&|)]|$)", cmd))
+    if name not in text:
+        return []
+    tr = str(cfg["task_root"]).replace("\\", "/")
+    return re.findall(re.escape(tr) + r"/([A-Za-z0-9._-]+)/" + re.escape(name)
+                      + r"(?=[\"'\s;&|)]|$)", text.replace("\\", "/"))
+
+
+def shell_vars_filled(command):
+    """The command with `$NAME` / `${NAME}` replaced by a `NAME=value` set earlier in the SAME command.
+
+    ⭐ 0.97.0, for the scratch note only: 937 of 3,688 real HANDOFF.md / RESULT.md writes in 14 days had the form
+    `T=Memory/tasks/x; ... > $T/HANDOFF.md` (code review B, B1). The resume rule keeps its stricter reading.
+    """
+    vals = {}
+
+    def fill(text):
+        return re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: vals.get(m.group(1), m.group(0)), text)
+
+    for m in re.finditer(r"(?:^|[\s;&|(])([A-Za-z_]\w*)=(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|)\"']+)", command):
+        vals[m.group(1)] = fill(m.group(2).strip("\"'"))
+    return fill(command)
+
+
 def note_handoff_write(sdir, cfg, session_id, tool, tool_input):
     """Record that THIS session wrote <task_root>/<folder>/HANDOFF.md, from a PostToolUse payload.
 
@@ -3476,23 +3520,9 @@ def note_handoff_write(sdir, cfg, session_id, tool, tool_input):
     documented route); a session started before this shipped has no record and arms nothing -
     the safe direction.
     """
-    text = ""
-    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
-        text = str((tool_input or {}).get("file_path") or "")
-    elif tool == "Bash":
-        # ⛔ ONLY A PATH THAT IMMEDIATELY FOLLOWS A REDIRECT COUNTS. The first rule was
-        # "HANDOFF.md anywhere and a `>` anywhere", and the round-2 review measured it
-        # recording a folder from `cat .../HANDOFF.md 2>&1`, from `> /dev/null`, from a `>`
-        # inside a grep pattern and from prose in a heredoc - one Stop then armed a finished
-        # task. `>` or `>>`, optional spaces and one quote, then the path, ending in HANDOFF.md.
-        cmd = str((tool_input or {}).get("command") or "")
-        text = " ".join(re.findall(r">>?\s*[\"']?(\S+?" + re.escape(HANDOFF) + r")(?=[\"'\s;&|)]|$)",
-                                   cmd))
-    if HANDOFF not in text:
+    names = task_file_written(cfg, tool, tool_input, HANDOFF)
+    if not names:
         return []
-    tr = str(cfg["task_root"]).replace("\\", "/")
-    names = re.findall(re.escape(tr) + r"/([A-Za-z0-9._-]+)/" + re.escape(HANDOFF)
-                       + r"(?=[\"'\s;&|)]|$)", text.replace("\\", "/"))
     have = handoffs_written(sdir, session_id)
     new = [n for n in dict.fromkeys(names) if n not in have]
     # ⭐ RETURNS every task folder this write names, new or not - a REWRITE of a known handoff is
@@ -3508,6 +3538,88 @@ def note_handoff_write(sdir, cfg, session_id, tool, tool_input):
     except OSError:
         pass
     return names
+
+
+def scratch_task_note(root, sdir, cfg, sid, tool, tool_input):
+    """The note about the scratch a task left, when this call wrote that task's HANDOFF.md or RESULT.md, else "".
+
+    ADR 20261225-120541 D3. Once per session and task, again only when it grew by 1 GiB. Main session only (the
+    caller checks): a sub-agent's report is its dispatcher's to act on.
+    """
+    if not cfg.get("scratch_note", True):
+        return ""
+    if tool == "Bash":
+        tool_input = {"command": shell_vars_filled(str((tool_input or {}).get("command") or ""))}
+    names = dict.fromkeys(task_file_written(cfg, tool, tool_input, HANDOFF)
+                          + task_file_written(cfg, tool, tool_input, "RESULT.md"))
+    if not names:
+        return ""
+    scr = scratch_root.resolve(sdir, root)
+    if scr["mode"] != "external":
+        return ""
+    import scratch_expire
+    mark = state_path(sdir, sid, "scratch-note")
+    told = usage.read_json(mark, {})
+    told = told if isinstance(told, dict) else {}
+    notes, changed = [], False
+    for name in names:
+        before = told.get(name)
+        got = scratch_expire.task_note(os.path.join(scr["base"], name), runnable("scratch_clean.py"),
+                                       told=before if isinstance(before, (int, float)) else 0)
+        if got:                                      # text "" = less than last told: grow from there again (B3)
+            told[name], changed = got[0], True
+            if got[1]:
+                notes.append(got[1])
+                log(root, "SCRATCH-NOTE %s %d bytes" % (name, got[0]))
+    if changed:
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        with open(mark, "w", encoding="utf-8") as f:
+            json.dump(told, f)
+    return "\n\n".join(notes)
+
+
+def scratch_low_note(payload, root, sdir):
+    """(text, screen) while the scratch disk is nearly full, once per session + agent and low period, else (None, None).
+
+    ADR 20261225-120541 D6. Never on an Agent call, whose emission path carries no screen line: the next call says it.
+    """
+    if payload.get("tool_name") == "Agent":
+        return None, None
+    import scratch_expire
+    got = scratch_expire.low_notice(sdir, runnable("scratch_clean.py"))
+    if not got:
+        return None, None
+    episode, text, screen, stalled = got
+    key = "%d%s" % (episode, "-stalled" if stalled else "")    # "it stopped" is news to whoever was told before (B2)
+    agent = payload.get("agent_id")
+    mark = state_path(sdir, payload.get("session_id"), "scratch-low" + ("-" + str(agent) if agent else ""))
+    if _read_state(mark) == key:
+        return None, None
+    try:
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        with open(mark, "w", encoding="utf-8") as f:
+            f.write(key)
+    except OSError:
+        pass                                         # told again next time rather than never, like ws_ports_note
+    scratch_expire.mark_told(sdir, episode)          # the hour before any deletion counts from the first notice
+    log(root, "SCRATCH-LOW told%s" % (" agent=" + str(agent) if agent else ""))
+    return text, None if agent else screen
+
+
+def scratch_expire_fork(sdir):
+    """Fork `scratch_expire.py --run` detached when it is due; never wait (ADR 20261225-120541 D7)."""
+    import scratch_expire
+    if not scratch_expire.due(sdir):
+        return False
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "cwd": sdir,
+          "env": dict(os.environ, CLAUDE_DISPATCH_DIR=sdir)}
+    if os.name == "nt":                              # NO_WINDOW, not DETACHED: the job runs git, which would open one
+        kw["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                               | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen([sys.executable, os.path.join(HERE, "scratch_expire.py"), "--run"], **kw)
+    return True
 
 
 def handoffs_written(sdir, session_id):
@@ -5263,7 +5375,7 @@ def _claude_mem_state(sdir, sid, tool_use_id):
     return state_path(sdir, sid, "cm-%s" % safe)
 
 
-def claude_mem_scope(payload, root, sdir, cfg, wind=None):
+def claude_mem_scope(payload, root, sdir, cfg, wind=None, systemMessage=None):
     """PreToolUse on a claude-mem search: scope it to this project. True when it printed the output.
 
     ADR D1/D3: an anchored `timeline` (a lookup by id) and a call carrying `projects` are left alone; a
@@ -5332,6 +5444,8 @@ def claude_mem_scope(payload, root, sdir, cfg, wind=None):
     ctx = "\n\n".join(t for t in (note, wind) if t)
     if ctx:
         out["hookSpecificOutput"]["additionalContext"] = ctx
+    if systemMessage:                                 # 0.97.0: already marked as shown, so it is shown here or never
+        out["systemMessage"] = systemMessage
     log(root, "%s %s %s" % ("CLAUDE-MEM-SCOPED" if project else "CLAUDE-MEM-ALL-PROJECTS", tool, what))
     print(json.dumps(out, ensure_ascii=False))
     return True
@@ -5855,7 +5969,7 @@ def on_pre_agent(payload, root, sdir, cfg, wind=None):
              systemMessage="dispatch-guard: sub-task dispatch REFUSED - scratch disk problem: %s" % scr["reason"])
         return
     cfg = dict(cfg, scratch_where=scratch_root.where(scr, cfg["task_root"]),
-               scratch_note=scratch_root.where_note(scr, cfg["task_root"]))
+               scratch_where_note=scratch_root.where_note(scr, cfg["task_root"]))
     # ⭐ 0.83.0: scratch_root UNSET (not merely unmounted) -> tell the owner why it matters and where to put
     # it, once per session, on the first dispatch that goes through (owner 2026-11-25: 「dispatch 也要檢查如果
     # 這個設定值是空的就提示 owner，提供建議」). Advice, never a refusal.
@@ -6191,6 +6305,11 @@ def main():
         claude_mem_heal_fork(sdir, cfg)
     except Exception as exc:
         log(root, "CLAUDE-MEM-HEAL-FORK-FAILED %r" % (exc,))
+    # ⭐ 0.97.0: the scratch disk's check - at most hourly, and only where the machine's config names a folder.
+    try:
+        scratch_expire_fork(sdir)
+    except Exception as exc:
+        log(root, "SCRATCH-EXPIRE-FORK-FAILED %r" % (exc,))
     # ⭐ 0.75.7: a sub-agent's own event keeps ITS background slot alive and records background
     # work it starts (see note_background_activity). ⛔ WRAPPED: this runs BEFORE every
     # PreToolUse branch, and an exception here would make the gate print nothing - an allow -
@@ -6233,6 +6352,7 @@ def main():
     # ⭐ WHO WROTE WHICH HANDOFF.md - recorded here, before the Bash branch below returns, so a
     # Write, an Edit and a Bash redirect are all seen. Never decides anything; never returns.
     post_note = ""
+    scratch_text = ""
     if event == "PostToolUse":
         try:
             if (note_handoff_write(sdir, cfg, sid, tool, payload.get("tool_input") or {})
@@ -6245,6 +6365,12 @@ def main():
                 post_note = arm_on_handoff_write(root, sdir, cfg, sid) or ""
         except Exception as exc:
             log(root, "HANDOFF-NOTE-FAILED %r" % (exc,))
+        # ⭐ 0.97.0: the scratch that task left, to the session that knows what it is (never to a sub-agent).
+        if not payload.get("agent_id"):
+            try:
+                scratch_text = scratch_task_note(root, sdir, cfg, sid, tool, payload.get("tool_input") or {})
+            except Exception as exc:
+                log(root, "SCRATCH-NOTE-FAILED %r" % (exc,))
         # ⭐ 0.78.1: a stopped background agent frees its slot now, not at slot_ttl_min.
         # Never returns: the rest of PostToolUse still runs for this call.
         if tool == "TaskStop":
@@ -6315,16 +6441,23 @@ def main():
         # ⭐ 0.93.4: the WindowServer notice rides in the same channel, for every tool (ADR
         # 20261218-221500, review-2 R2-1). ⛔ WRAPPED: it must never cost the call.
         try:
-            ws_text, ws_scr = ws_ports_note(payload, root, sdir, cfg)
-            if ws_text:
-                wind = "\n\n".join(t for t in (wind, ws_text) if t)
-            post_screen = ws_scr
+            ws_text, post_screen = ws_ports_note(payload, root, sdir, cfg)
         except Exception as exc:
             log(root, "WINDOWSERVER-NOTE-FAILED %r" % (exc,))
+        # ⭐ 0.97.0: the full-disk notice rides with it, so a refusal of this same call carries both.
+        try:
+            low_text, low_screen = scratch_low_note(payload, root, sdir)
+            ws_text = "\n\n".join(t for t in (ws_text, low_text) if t) or None
+            post_screen = join_screen(post_screen, low_screen)
+        except Exception as exc:
+            log(root, "SCRATCH-LOW-FAILED %r" % (exc,))
+        wind = "\n\n".join(t for t in (wind, ws_text) if t) or None
     elif post_note:
         # ⭐ the HANDOFF-write arm's ARMED line (0.68, ADR 20261001-085000 D2): to the model through
         # `wind`, and to the person's screen - composed into this event's ONE print.
         wind, post_screen = str(post_note).strip(), for_screen(post_note)
+    if scratch_text:
+        wind = "\n\n".join(t for t in (wind, scratch_text) if t)
 
     if tool in cmd_guards.SHELL_TOOLS and event in ("PreToolUse", "PostToolUse"):
         try:
@@ -6395,7 +6528,7 @@ def main():
     # branches above: a crash here must leave the call exactly as it came - fail open.
     if claude_mem_tool(tool, any_tool=True):
         try:
-            if event == "PreToolUse" and claude_mem_scope(payload, root, sdir, cfg, wind):
+            if event == "PreToolUse" and claude_mem_scope(payload, root, sdir, cfg, wind, post_screen):
                 return
             if event == "PostToolUse":
                 claude_mem_check(payload, root, sdir)
@@ -7331,7 +7464,7 @@ def selftest():
     # ⭐ 0.83.0: the external scratch path and its note render where an agent reads them.
     ext = prepend_head({"task_root": "Memory/tasks", "plan_glob": "prompts*.md", "protocol_doc": "PROTOCOL.md",
                         "max_model_price": 5, "scratch_where": "/c/proj-k/<task>/scratch/",
-                        "scratch_note": " (NOTE-X)"})
+                        "scratch_where_note": " (NOTE-X)"})
     assert "/c/proj-k/<task>/scratch/<your-subtask>/ (NOTE-X), never the system" in ext, ext[-1500:]
     # ⭐ 0.83.2: the SessionStart note, rendered. 0.83.0 passed every pin and still spliced the scratch path
     # after "BEFORE any dispatch" - the arguments were out of order and nothing rendered the text.

@@ -935,6 +935,18 @@ claude-mem 的背景程式有時會讀不到 Claude Code 的登入（macOS 鑰�
   背景程式。`claude_mem_heal: false`：只告訴你怎麼做，不自己修。Windows 和 Linux 什麼都不做。
   ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`。
 
+## 暫存碟快滿時（0.97.0）
+
+設了 `scratch_root` 的電腦，子任務的暫存都放在那顆碟上。平常由 session 自己清：它寫下任務的 `HANDOFF.md` 或 `RESULT.md` 時，會收到
+那個任務留下的暫存清單和處理步驟。外掛每小時檢查一次，剩不到 30 GiB 時，每個 session 都會被通知，你的畫面也會出現一行。
+
+- **會不會自動刪檔案？** 預設不會。只有你在 `~/.claude/dispatch-guard/config.json` 設 `"scratch_emergency": "delete"`，而且通知一小時後空間
+  還是不足，才會從最久沒動的開始，刪 3 天沒人碰的子任務暫存，直到剩 50 GiB。每一筆都記在 `scratch-expire.log`。
+- **要留的東西：** 在那個資料夾裡放一個名為 `.dispatch-guard-keep` 的空檔案。
+- **系統暫存資料夾** 也可以一起清：列在 `temp_expire_dirs`，並把 `temp_expire` 設成 `"delete"`；7 天沒人碰的項目才刪。
+- **先看會刪什麼：** `bash ~/.claude/dispatch-guard/run.sh scratch_expire.py --dry-run`。
+- 沒有任何 session 在執行時，不會檢查也不會刪。ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`。
+
 
 ## 怎麼看那些數字
 
@@ -2948,6 +2960,21 @@ old one and inherits its environment); `claude-mem stop` then `claude-mem start`
 - ⚠ **This is the second place dispatch-guard acts on claude-mem** (the first is the threshold change above). It writes no
   claude-mem file; it only restarts its worker. `claude_mem_heal: false`: you are told how, nothing is restarted. Windows
   and Linux: nothing happens. ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`.
+
+## When the scratch disk is nearly full (0.97.0)
+
+On a machine with `scratch_root` set, sub-task scratch lives on that disk. Normally the session cleans it: when it writes
+its task's `HANDOFF.md` or `RESULT.md` it gets the list of scratch that task left, and the steps. The disk is checked once an hour; under 30 GiB free every
+session is told, and you see one line on screen.
+
+- **Does it delete files by itself?** Not by default. Only when you set `"scratch_emergency": "delete"` in
+  `~/.claude/dispatch-guard/config.json`, and space is still short an hour after the notice, does it delete sub-task
+  scratch nobody touched for 3 days, oldest first, until 50 GiB are free. Each one is logged in `scratch-expire.log`.
+- **To keep something:** put an empty file named `.dispatch-guard-keep` in that folder.
+- **System temp folders** can be cleaned too: list them in `temp_expire_dirs` and set `temp_expire` to `"delete"`; only
+  entries nobody touched for 7 days go.
+- **To see what would go:** `bash ~/.claude/dispatch-guard/run.sh scratch_expire.py --dry-run`.
+- With no session running, nothing is checked or deleted. ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`.
 
 
 ## Seeing the numbers

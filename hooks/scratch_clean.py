@@ -2,8 +2,9 @@
 """Delete rebuildable scratch - the one way an agent deletes scratch (0.75.12).
 
     bash ~/.claude/dispatch-guard/run.sh scratch_clean.py PATH...           each PATH, whole
+    bash ~/.claude/dispatch-guard/run.sh scratch_clean.py --unit UNIT...    whole sub-task folders (0.97.0)
     bash ~/.claude/dispatch-guard/run.sh scratch_clean.py --build ROOT...   only build dirs under ROOT
-    add --dry-run to either: nothing is deleted, the plan is printed
+    add --dry-run to any: nothing is deleted, the plan is printed
 
 ⭐ WHY A SCRIPT. A command that calls this has no `rm` in it, so the dangerous-rm checks Claude Code runs
 even in bypassPermissions - which stopped runs for hours on a `cd` + relative glob, a re-parsed quoted rm, a
@@ -17,6 +18,11 @@ Memory/tasks/20261022-212421-scratch-clean-script.
   - nothing reached through a link or junction below that folder - the delete would land somewhere else;
   - nothing git tracks there (git is asked from that scratch folder, case-insensitively);
   - a check that cannot be answered refuses the path.
+⭐ `--unit` (0.97.0, ADR Memory/tasks/20261225-120541-cache-disk-expiry D3) takes a whole `scratch/<NN>`, ONLY under the
+configured scratch_root: what is kept has been copied to `evidence/<NN>/` since 0.83, so that folder is no longer
+the evidence. Under that root a `.dispatch-guard-keep` file in the task, its `scratch`, the unit or anything
+between it and the target refuses the path; with --unit, a marker anywhere inside it does too.
+⛔ Another volume mounted inside a tree is never entered (0.97.0): the delete stops there and says so.
 ⛔ A link or junction met inside a deleted tree is removed AS A LINK, never followed (a recursive delete through
 a junction once emptied a shared node_modules). A read-only file is made writable only if it has one link.
 
@@ -25,9 +31,11 @@ not run. Exit 1 when anything was refused or failed.
 """
 
 import os
+import re
 import stat
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scratch_root  # noqa: E402  - where a task's scratch lives (0.83.0)
@@ -36,6 +44,7 @@ import scratch_root  # noqa: E402  - where a task's scratch lives (0.83.0)
 BUILD_DIRS = ("node_modules", ".build", "DerivedData", "SourcePackages", "ModuleCache", "target", "dist", "build")
 _REPARSE_POINT = 0x400        # FILE_ATTRIBUTE_REPARSE_POINT: junctions and symlinks on Windows
 _ANCHORS = {"scratch": 2, "scratchpad": 1}
+KEEP = ".dispatch-guard-keep"  # an empty file of this name keeps the folder it is in (0.97.0)
 
 
 class Refused(Exception):
@@ -46,6 +55,17 @@ def is_link(path):
     """A symlink or (on Windows) any reparse point - a junction is NOT os.path.islink. Raises on an lstat error."""
     st = os.lstat(path)
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def mounted(path):
+    """Windows: is another volume mounted at this folder? There a mount point is a reparse point like a junction, and
+    lstat gives the PARENT's device, so `st_dev` never tells: removing it "as a link" silently unmounted the volume
+    (its files stay; measured 2026-12-25). Elsewhere st_dev answers. ⛔ Not os.path.ismount: it says False for a real
+    mount point given with the `\\\\?\\` prefix this file uses. A junction reads as `\\\\?\\D:\\...`, a volume by its GUID."""
+    try:
+        return os.name == "nt" and bool(re.match(r"\\\\\?\\Volume\{[^\\]+\}\\?$", os.readlink(path), re.I))
+    except (OSError, ValueError):                     # another kind of reparse point: not a mounted volume
+        return False
 
 
 def _parts(path):
@@ -70,13 +90,14 @@ def anchor(path, depth_needed=True):
     raise Refused("not below a folder named scratch or scratchpad")
 
 
-def _external(path, depth_needed):
+def _external(path, need):
     """(anchor, parts below it) for a path under the configured scratch_root (0.83.0), None when not under it.
 
     ⛔ Under a configured root the legacy "outermost folder named scratch" rule is never used: the anchor is the
     structural `<root>/<key>/<task>/scratch`, every component from `<root>/<key>` down must not be a link, and
     nothing is deletable while the root is not valid right now (unmounted, no marker, itself a link) - the
     configured value decides "under it", valid or not. ADR Memory/tasks/20261125-203407-scratch-root-on-cache-disk D5.
+    `need` is how many levels below `scratch` the path must be: 2, 1 for a whole unit, 0 for a --build root.
     """
     hit = scratch_root.under_configured(path)
     if hit is None:
@@ -88,9 +109,10 @@ def _external(path, depth_needed):
     if len(parts) < 3 or parts[2].lower() != "scratch":
         raise Refused("under scratch_root but not in <root>/<key>/<task>/scratch/ - only a task's scratch is deletable")
     below = parts[3:]
-    if depth_needed and len(below) < 2:
-        raise Refused("only %d level(s) below `scratch` - a path must be at least 2 below it (a whole sub-task "
-                      "folder is its evidence)" % len(below))
+    if len(below) < need:
+        raise Refused("only %d level(s) below `scratch` - a path must be at least %d below it%s" % (
+            len(below), need, " (a whole sub-task folder: copy what is kept to evidence/, then use --unit)"
+            if len(below) == 1 else ""))
     cur = real
     for name in parts[:-1]:                            # <key> down to the target's parent
         cur = os.path.join(cur, name)
@@ -98,17 +120,25 @@ def _external(path, depth_needed):
             break
         if is_link(cur):
             raise Refused("`%s` on the way is a link or junction - the delete would land elsewhere" % cur)
+        if os.lstat(cur).st_dev != os.lstat(real).st_dev:
+            raise Refused("another volume is mounted at `%s`" % cur)
+    for n in range(2, len(parts) + 1):                 # <task>, scratch, the unit ... the target itself
+        if os.path.lexists(os.path.join(real, *(parts[:n] + [KEEP]))):
+            raise Refused("`%s` carries a %s marker - if it is no longer needed, delete that one file (rm) first"
+                          % (os.path.join(real, *parts[:n]), KEEP))
     return os.path.join(real, *parts[:3]), below
 
 
-def check(path, depth_needed=True):
+def check(path, depth_needed=True, unit=False):
     """The checks every deletion passes, on the absolute form. Returns the anchor directory, or raises Refused."""
     try:
-        ext = _external(path, depth_needed)
+        ext = _external(path, 1 if unit else 2 if depth_needed else 0)
         if ext is not None:
             if ext[1] and _tracked(ext[0], os.path.join(*ext[1])):
                 raise Refused("git tracks files under it - that is a repository's commit to make")
             return ext[0]
+        if unit:
+            raise Refused("--unit works only under the configured scratch_root - name the things inside the folder")
         top, below = anchor(path, depth_needed)
         cur = top
         for name in below[:-1]:                       # strictly below the anchor, down to the parent
@@ -176,9 +206,75 @@ def _remove_file(path, note):
     return True
 
 
-def delete(path, dry, tally):
+def used(st):
+    """Bytes a file takes on the disk. ⛔ Not st_size: a sparse file (Xcode's CompilationCache.noindex) said 37 GiB and
+    took 93 MB, so the largest-first list and "did deleting help?" were both wrong (measured 2026-12-25). Windows has no
+    st_blocks: the size."""
+    blocks = getattr(st, "st_blocks", None)
+    return st.st_size if blocks is None else blocks * 512
+
+
+def scan(path, cutoff=None, deadline=None):
+    """What is inside `path`, read-only and never through a link (0.97.0).
+
+    {"bytes", "files", "newest", "kept", "foreign", "special", "error", "partial"}. `newest` is the newest of
+    max(mtime, ctime) of everything inside, `path` included: mtime alone calls a folder copied a second ago with
+    `cp -Rp`, `tar x` or `mv` as old as its source. Stops early (`partial`) at the first thing newer than `cutoff`,
+    or past `deadline` (time.monotonic()). `foreign`: another volume is mounted inside, not entered. `special`: a
+    socket, FIFO or device. `error`: something could not be read - a file that vanished meanwhile is not an error.
+    """
+    out = {"bytes": 0, "files": 0, "newest": 0.0, "kept": False, "foreign": False, "special": False, "error": "",
+           "partial": False}
+    try:                                              # ⛔ the PARENT's device: `path` itself may be a mount point
+        dev = os.lstat(os.path.dirname(_long(path))).st_dev
+    except OSError as exc:
+        out["error"] = "%s: %s" % (exc.__class__.__name__, path)
+        return out
+    stack = [_long(path)]
+    while stack:
+        p = stack.pop()
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            out["error"] = "%s: %s" % (exc.__class__.__name__, _short(p))
+            continue
+        if st.st_dev != dev:
+            out["foreign"] = True
+            continue
+        out["newest"] = max(out["newest"], st.st_mtime, st.st_ctime)
+        link = stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+        if link and mounted(p):
+            out["foreign"] = True
+        if os.path.basename(p) in (KEEP, scratch_root.MARKER):  # the root's own marker too: a whole old root is no unit
+            out["kept"] = True
+        if stat.S_ISDIR(st.st_mode) and not link:
+            try:
+                with os.scandir(p) as it:
+                    stack.extend(e.path for e in it)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                out["error"] = "%s: %s" % (exc.__class__.__name__, _short(p))
+        else:
+            out["files"] += 1
+            if not link:
+                out["bytes"] += used(st)
+                out["special"] = out["special"] or not stat.S_ISREG(st.st_mode)
+        if (cutoff is not None and out["newest"] > cutoff) or (deadline is not None and time.monotonic() > deadline):
+            out["partial"] = bool(stack) or out["partial"]
+            break
+    return out
+
+
+def delete(path, dry, tally, cutoff=None):
     """Delete `path` without ever following a link; tally bytes, files and links. A loop, not recursion: a tree any
-    number of levels deep goes (Python's recursion limit would stop near 1000)."""
+    number of levels deep goes (Python's recursion limit would stop near 1000). ⛔ Never enters another volume mounted
+    inside: raises OSError there (0.97.0). With `cutoff` (a program deleting old things) it stops at a file written after
+    it: somebody started using the folder while it was being deleted."""
+    dev = os.lstat(os.path.dirname(path)).st_dev      # the parent's: `path` itself may be a mount point
+    ours = set()                                      # deleting one hard link renews the ctime of its other names
     stack = [(path, False)]
     while stack:
         p, emptied = stack.pop()
@@ -187,16 +283,26 @@ def delete(path, dry, tally):
                 os.rmdir(p)
             continue
         if is_link(p):
+            if mounted(p):
+                raise OSError("another volume is mounted at %s - unmount it first" % _short(p))
             tally["links"] += 1
             if not dry:
                 _remove_link(p)
             continue
         if not os.path.isdir(p):
-            tally["bytes"] += os.lstat(p).st_size
+            st = os.lstat(p)
+            if cutoff is not None and max(st.st_mtime, st.st_ctime) > cutoff and (
+                    st.st_mtime > cutoff or st.st_ino not in ours):
+                raise OSError("%s was written while its folder was being deleted" % _short(p))
+            if st.st_nlink > 1:
+                ours.add(st.st_ino)
+            tally["bytes"] += used(st)
             tally["files"] += 1
             if not dry and not _remove_file(p, tally["notes"]):
                 tally["kept"] += 1
             continue
+        if os.lstat(p).st_dev != dev:
+            raise OSError("another volume is mounted at %s - unmount it first" % _short(p))
         stack.append((p, True))
         with os.scandir(p) as it:
             stack.extend((e.path, False) for e in it)
@@ -210,14 +316,23 @@ def _report(verb, path, tally=None, reason=""):
                                                           tally["links"]))
 
 
-def clean_path(arg, dry, counts):
-    if ".." in arg.replace("\\", "/").split("/"):
-        _report("REFUSED", arg, reason="a `..` component - give the path without it")
+def clean_path(arg, dry, counts, unit=False):
+    if not arg.strip() or ".." in arg.replace("\\", "/").split("/"):
+        _report("REFUSED", repr(arg) if not arg.strip() else arg, reason="an empty path - an unset variable?"
+                if not arg.strip() else "a `..` component - give the path without it")
         counts["refused"] += 1
         return
     path = os.path.abspath(arg)
     try:
-        check(path)
+        check(path, unit=unit)
+        if unit and os.path.lexists(path):
+            inside = scan(path)
+            if inside["kept"]:
+                raise Refused("a %s marker is inside it - delete the other things in it by name" % KEEP)
+            if inside["error"]:
+                raise Refused("something inside could not be read (%s)" % inside["error"])
+            if inside["foreign"]:
+                raise Refused("another volume is mounted inside it - unmount it first")
     except Refused as why:
         _report("REFUSED", path, reason=str(why))
         counts["refused"] += 1
@@ -264,13 +379,18 @@ def build_targets(root):
 def main(argv):
     dry = "--dry-run" in argv
     build = "--build" in argv
-    args = [a for a in argv if a not in ("--dry-run", "--build")]
+    unit = "--unit" in argv
+    args = [a for a in argv if a not in ("--dry-run", "--build", "--unit")]
     counts = {"deleted": 0, "refused": 0, "failed": 0}
-    if not args:
+    if build and unit:
+        print("REFUSED --build and --unit together - use one")
+        counts["refused"] += 1
+        args = []
+    elif not args:
         print(__doc__.split("\n\n")[1])
     for arg in args:
         if not build:
-            clean_path(arg, dry, counts)
+            clean_path(arg, dry, counts, unit=unit)
             continue
         root = os.path.abspath(arg)
         try:

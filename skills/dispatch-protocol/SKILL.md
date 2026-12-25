@@ -85,7 +85,7 @@ and cite the `evidence/` path; never overwrite an existing evidence file - pick 
 cut off halfway must never point at an incomplete file; a leftover `.partial` is cited by nothing and
 is ignored (`.gitignore`: `Memory/tasks/**/*.partial`). Each producer copies its own - a sub-task its
 own `scratch/<NN>/`, the main session its own files. What stays in `scratch/` is kept by
-nobody; it is still deleted only with `scratch_clean.py` below, at its usual depth.
+nobody; it is still deleted only with `scratch_clean.py` below.
 
 ⛔ **No credential, key, token or machine identifier goes into `evidence/`** - it is committed. Such a
 capture stays in `scratch/` and the report records the finding without it, or a redacted copy goes to
@@ -109,8 +109,8 @@ written, ONLY inside its own `scratch/<subtask>/` - never the repository's folde
 sub-task's - and the report says what was built, how large, and that it was deleted. When a
 sub-task returns, the dispatcher checks THAT sub-task's scratch size (`du -sh`, at the path its report
 names) and deletes leftovers of that kind there, after reading the report. Measured 2026-10-20: one project's sub-tasks kept review
-copies of an iOS build and its scratch reached 37 GiB in three days. Nothing deletes or archives a task
-folder later, so nothing else will.
+copies of an iOS build and its scratch reached 37 GiB in three days. Nobody else cleans it in
+normal times - see "Your finished task's scratch" below for the one emergency exception.
 
 ⛔ **Never delete through a link.** Remove the link itself first - on Windows `rmdir` the junction,
 on macOS/Linux `unlink` it (or `rm` without a trailing slash) - and never delete with `find -L` or a
@@ -134,6 +134,17 @@ line, `scratch_clean: <n> deleted, …`, is the evidence for the report - no las
 run. Under a configured `scratch_root` it deletes only `<root>/<key>/<task>/scratch/<NN>/<thing>`, checks
 for links from `<key>` down, and refuses everything there while the root is not usable. Copy a build log - or a bundle such as an `.xcresult`, whole - that a finding depends on out of
 the build folder into `evidence/<NN>/` before `--build`; the build folder itself is never kept.
+
+⭐ **Your finished task's scratch: you clean it (0.97.0; owner 2026-12-25).** With `scratch_root` set, writing your
+task's `HANDOFF.md` or `RESULT.md` brings a note listing what that task left there (100 MiB or more, once, again
+when it has grown by 1 GiB). You know what those files are, so act on it: task not finished → delete only what is
+no longer needed, never a running sub-agent's folder; copy cited evidence to `evidence/<NN>/`; put an empty file named
+**`.dispatch-guard-keep`** in a folder that must stay (in the sub-task folder, in `scratch/` or in the task folder);
+delete the rest with `scratch_clean.py --unit <scratch/NN>...`, which takes whole sub-task folders, under the
+configured root only. `scratch_clean.py` refuses a marked folder. ⚠ **Mark anything you will want after 3 days without
+touching it:** when the scratch disk is still under 30 GiB free an hour after the first session was told, a machine whose
+owner set `scratch_emergency: "delete"` deletes unmarked sub-task folders nobody touched for 3 days, oldest first
+(the default is `"list"`: nothing is deleted). ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`.
 
 ⚠ **Say both paths in the prompt** - its scratch folder as the SessionStart note gives it, and
 `evidence/<NN>/`. A sub-task cannot infer them, and an agent told only "write your report to X" will put

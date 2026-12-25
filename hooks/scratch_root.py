@@ -229,6 +229,19 @@ def under_configured(path, sdir=None):
         if norm == c or norm.startswith(c + os.sep):
             rest = os.path.abspath(path)[len(c):].lstrip("\\/")
             return cand, [p for p in re.split(r"[\\/]+", rest) if p]
+    # ⛔ 0.97.0: and by identity. On a case-insensitive disk `dg-Root` is the same folder, and falling through to the
+    # legacy rule there skipped the keep marker and the root's own marker (code review A, S4).
+    cur, below = os.path.abspath(path), []
+    while os.path.isdir(root):
+        try:
+            if os.path.samefile(cur, root):
+                return os.path.realpath(root), below
+        except OSError:
+            pass
+        up, name = os.path.split(cur)
+        if up == cur:
+            break
+        cur, below = up, [name] + below
     return None
 
 
