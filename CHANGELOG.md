@@ -33,6 +33,20 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.98.0
+
+- **擋下會殺到 VS Code 的 `pkill`／`killall`（新檢查 `guard_process_kill`）**（擁有者 2026-12-25：「要」）。當天一個 session 為了停掉一個卡住的
+  `cat`，執行了 `pkill -f 'cat$' -u $(id -u) -n`。macOS 讀到第一個比對文字後就不再讀選項，所以 `-u`、`501`、`-n` 也被當成比對文字，
+  這台 Mac 的 VS Code 視窗全部被關掉，裡面的 session 也一起中斷。
+  - **選項寫在比對文字後面：** 一律擋下。
+  - **會殺到 VS Code：** 執行前先用 `pgrep`（只查詢、不送訊號）和 `ps` 查會殺到誰，裡面有 VS Code 的程序就擋下。
+  - 擋下時會告訴 agent 改用 `pgrep -fl` 列出來確認，再用 `kill <PID>` 只停自己的那一個。
+  - 查不出來時（例如比對文字來自無法得知的變數）放行並記在紀錄裡。
+  - **沒有涵蓋：** `kill $(pgrep …)`、`pgrep … | xargs kill`、`bash -c '…'`、腳本裡的 `pkill`、Windows 的 `taskkill` 和 `Stop-Process`，以及誤殺 VS Code 以外的程式。
+  - 關閉：`guard_process_kill: false`。ADR `Memory/tasks/20261225-140426-pkill-guard/`。
+
+---
+
 ## 0.97.0
 
 - **暫存碟不再無限長大：任務結束由 session 自己清，快滿時才由程式刪**（擁有者 2026-12-25：「我的想法是 plugin 有個 hook 或是什麼機制能讓
@@ -4361,6 +4375,22 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.98.0
+
+- **A `pkill` / `killall` that would hit VS Code is refused (new guard `guard_process_kill`)** (owner 2026-12-25: 「要」). That day a
+  session ran `pkill -f 'cat$' -u $(id -u) -n` to stop one stuck `cat`. macOS stops reading options at the first pattern, so
+  `-u`, `501` and `-n` became patterns too: every VS Code window on the Mac was closed, with the sessions in them.
+  - **Options after the pattern:** always refused.
+  - **It would hit VS Code:** before the command runs, `pgrep` (which only looks, never signals) and `ps` answer who would be
+    hit; if a VS Code process is among them, the command is refused.
+  - The refusal tells the agent to list with `pgrep -fl`, then stop only its own process with `kill <PID>`.
+  - When the answer cannot be known (a pattern from a variable the gate cannot resolve), the command is allowed and logged.
+  - **Not covered:** `kill $(pgrep …)`, `pgrep … | xargs kill`, `bash -c '…'`, a `pkill` inside a script, Windows `taskkill` and
+    `Stop-Process`, and killing something other than VS Code by mistake.
+  - Off switch: `guard_process_kill: false`. ADR `Memory/tasks/20261225-140426-pkill-guard/`.
 
 ---
 

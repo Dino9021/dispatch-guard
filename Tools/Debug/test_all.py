@@ -55,6 +55,8 @@ CHECKS = [
     ("claude-mem heal", [os.path.join(DEBUG_DIR, "test_claude_mem_heal.py")]),
     # 0.96.0: one claude-mem restart at a time; the registration folder is redirected into scratch (ADR D9).
     ("claude-mem restart", [os.path.join(DEBUG_DIR, "test_claude_mem_restart.py")]),
+    # ⛔ 0.98.0: pkill/killall that would hit VS Code, on a FAKE process table; nothing is ever signalled.
+    ("process kill", [os.path.join(DEBUG_DIR, "test_process_kill.py")]),
     ("scratch root",  [repo_path("hooks", "scratch_root.py"), "--selftest"]),
     ("unattended",    [repo_path("hooks", "unattended.py"), "--selftest"]),
     ("install",       [os.path.join(DEBUG_DIR, "test_install.py")]),

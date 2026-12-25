@@ -1689,15 +1689,17 @@ def case_auto_arm(gate, sdir, root):
     # machine-wide, so even with a record each, one session arming blocked every other
     # session's arm for five minutes. A floor is per session by nature - it exists to stop a
     # machine that CANNOT arm from spawning a subprocess per tool call. D3.
-    del spawned[:]
-    assert gate.maybe_auto_arm(root, sdir, cfg, folder, started, "FLOOR-A") is True, \
-        "A could not arm at all"
-    a_mark = gate.state_path(sdir, "FLOOR-A", gate.ARM_MARK)
-    assert os.path.exists(a_mark), "A's arm left no floor, so the floor is not being set"
+    # ⚠ A's arm is stubbed too: with the real Popen a detached `resume.py --arm` registered a REAL job with the OS,
+    # and whether the cleanup below removed it was a race (found 2026-12-25 by running the checks in parallel).
     del spawned[:]
     keep_popen = gate.subprocess.Popen
     gate.subprocess.Popen = _Rec
     try:
+        assert gate.maybe_auto_arm(root, sdir, cfg, folder, started, "FLOOR-A") is True, \
+            "A could not arm at all"
+        a_mark = gate.state_path(sdir, "FLOOR-A", gate.ARM_MARK)
+        assert os.path.exists(a_mark), "A's arm left no floor, so the floor is not being set"
+        del spawned[:]
         # ⚠ NOTE: no floor is cleared here. That is the whole point.
         got = gate.maybe_auto_arm(root, sdir, cfg, folder, started, "FLOOR-B")
     finally:

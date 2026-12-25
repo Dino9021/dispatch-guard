@@ -81,6 +81,8 @@ GUARD_DEFAULTS = {
     "guard_wake_checkin": True,         # deny once: first write/commit after a resume, until checked in
     # 0.96.0, ADR Memory/tasks/20261222-213623-claude-mem-restart-lock: owner 「其他人…就不要處理」.
     "guard_claude_mem_restart": True,   # deny: a 2nd session's claude-mem restart/stop within 5 min of the 1st
+    # 0.98.0, ADR Memory/tasks/20261225-140426-pkill-guard: owner 「要」.
+    "guard_process_kill": True,         # deny: a pkill/killall that would hit VS Code, or with options after the pattern
 }
 
 # ⭐ HOW FRESH A PEER'S HEARTBEAT MUST BE to count it as live, in minutes. The gate touches
@@ -1756,6 +1758,20 @@ def g_claude_mem_restart(payload, ctx, segs):
     return _v(DENY, "guard_claude_mem_restart", msg, screen)
 
 
+# ------------------------------------------------- a pkill/killall that would hit VS Code (0.98.0)
+
+def g_process_kill(payload, ctx, segs):
+    """`pkill`/`killall` with an option after the pattern, or one that would hit VS Code. The work is in process_kill."""
+    cmd = command_of(payload)
+    if "pkill" not in cmd and "killall" not in cmd:
+        return None
+    import process_kill
+    if payload.get("tool_name") == "PowerShell":
+        cmd = process_kill.from_powershell(cmd)
+    msg = process_kill.judge(cmd, _heredoc_runs_shell(cmd), payload.get("cwd"), lambda s: ctx["log"](redact(s)))
+    return _v(DENY, "guard_process_kill", msg) if msg else None
+
+
 # ⭐ THE TABLE IS THE GUARD LIST. Ordered most-damaging first, and the first verdict wins:
 # one refusal an agent can act on beats four it has to unpick. Deleting an entry disables
 # that guard completely, which is how the checks in Tools/Debug/test_guards.py mutation-test
@@ -1780,6 +1796,8 @@ GUARDS = (
     # 0.91.0: the account question first - a refused call needs no usage verdict.
     ("guard_codex_account", g_codex_account),
     ("codex_gate", g_codex_gate),
+    # 0.98.0: before the claude-mem row (a refused command must not register there) and the relative-cd WARNING.
+    ("guard_process_kill", g_process_kill),
     # 0.96.0 ADR 20261222-213623 D8: after EVERY refusing guard (a refused command must not register and hold the
     # other sessions off with nothing restarted), before the relative-cd WARNING (which would win first).
     ("guard_claude_mem_restart", g_claude_mem_restart),
