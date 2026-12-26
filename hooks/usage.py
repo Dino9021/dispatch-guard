@@ -1347,8 +1347,8 @@ def ensure_fresh(sdir, cfg, force=False, override=False):
     window, because a file fetched just before a reset is "fresh" by age and stale by content.
     _claim_attempt() still applies: forcing never bypasses the pile-on guard or the backoff.
 
-    `override` skips BOTH, for `--fetch-now --force` only - a person typing one command, never
-    a loop or a hook (owner 2026-12-06). It still stamps the claim, so every other process
+    `override` skips BOTH, for `--fetch-now --force` only - one command, typed by a person or run once by
+    a session after a sign-in change (owner 2026-12-26), never a loop or a hook (owner 2026-12-06). It still stamps the claim, so every other process
     waits its interval after it, and a 429 it meets still extends the streak.
 
     Returns None when nothing needed doing or the fetch succeeded, else the reason string.
@@ -2977,9 +2977,22 @@ def verdict(sdir, cfg, now=None, data=None, cheap=False):
     # while the new account stood at 0%. Both labels must be KNOWN and differ; an unknown on either side changes
     # nothing (a missing label is "unknown", never "someone else"). 0.44 ms on a 196 KB config, so cheap keeps it.
     if other_account(data):
+        # 0.99.1 (WIN review): once a forced read failed for this account, stop naming the command - every session and
+        # sub-agent that reads this line would spend another one past the backoff.
+        try:
+            import web_usage
+            failed = web_usage.forced_failed(sdir)
+        except Exception:
+            failed = False
+        if failed:
+            return {"verdict": "NO-DATA", "exit": 3, "other_account": True,
+                    "text": "NO-DATA: the stored figure belongs to another account (the sign-in changed), and a forced "
+                            "read of this account has already failed. Do not force another: the plugin keeps trying by "
+                            "itself. Report usage as UNKNOWN - never a number."}
         return {"verdict": "NO-DATA", "exit": 3, "other_account": True,
-                "text": "NO-DATA: the stored figure belongs to another account (the sign-in changed); a fresh read "
-                        "is pending. Report usage as UNKNOWN - never a number."}
+                "text": "NO-DATA: the stored figure belongs to another account (the sign-in changed). Run `%s` ONCE to "
+                        "read this account now. If that says `fetch FAILED`, do not repeat it: report usage as UNKNOWN - "
+                        "never a number." % _runnable("--fetch-now", "--force")}
 
     five = data["five_hour"]
     pct, resets = five.get("used_percentage"), five.get("resets_at")
@@ -6127,6 +6140,12 @@ def fetch_now(sdir, cfg, force=False):
     """
     before = (read_json(cfg["token_usage_file"], None) or {}).get("ts")
     record, reason = ensure_fresh(sdir, cfg, override=force)
+    if force:
+        try:
+            import web_usage
+            web_usage.note_forced(sdir, not reason)      # 0.99.1: no browser question before a forced read failed
+        except Exception:
+            pass
     if reason:
         print("fetch FAILED: %s" % reason)
     elif not force and (record or {}).get("ts") == before:

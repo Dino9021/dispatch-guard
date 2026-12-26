@@ -5652,16 +5652,24 @@ def web_usage_prompt(payload, root, sdir, sid):
     if not owner_prompt(payload, sdir, sid):
         return "", ""
     import web_usage
+    rec = usage.read_json(usage.config(sdir)["token_usage_file"], None)
+    ts = rec.get("ts") if isinstance(rec, dict) else None
+    seen = state_path(sdir, sid, web_usage.SEEN)
+    # 0.99.1 (owner 2026-12-26): a forced read first; a browser only after that has failed for this account.
+    ctx, line = web_usage.force_notice(sdir, seen, ts, record_other=web_usage.other_account(rec))
+    if ctx:
+        log(root, "%s sid=%s" % (line, sid[:8]))
+        return ctx, ""
     # 0.95.1 (ADR 20261219-102800-web-reader-new-tab, Design 4): the current account's browser needs a sign-in - told
     # once per request, and that browser is restored (and, on macOS, brought to the front) at the same moment.
-    ctx, screen, line = web_usage.signin_notice(sdir)
+    # 0.99.1: not while the API answers, nor with `web_usage: off` - then nothing needs that browser.
+    wanted = web_usage.failing_since(sdir) is not None and not web_usage.off(sdir)
+    ctx, screen, line = web_usage.signin_notice(sdir) if wanted else ("", "", "")
     if line:
         log(root, line)
     if ctx:
         return ctx, screen
-    rec = usage.read_json(usage.config(sdir)["token_usage_file"], None)
-    ts = rec.get("ts") if isinstance(rec, dict) else None
-    ctx, screen, line = web_usage.prompt_notice(sdir, sid, state_path(sdir, sid, web_usage.SEEN), ts,
+    ctx, screen, line = web_usage.prompt_notice(sdir, sid, seen, ts,
                                                 record_other=web_usage.other_account(rec))
     if line:
         log(root, line)

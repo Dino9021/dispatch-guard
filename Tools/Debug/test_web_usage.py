@@ -10,8 +10,10 @@ plays claude.ai (fake /api/account and /api/organizations/<org>/usage). ⛔ No r
 window appears. A missing Node or Chrome is a FAILURE, never a quiet skip. The test kills the Chrome it started.
 """
 
+import contextlib
 import functools
 import http.server
+import io
 import json
 import os
 import shutil
@@ -274,6 +276,86 @@ def part1_ask_and_port():
     p = W.pick_port()
     check(p is not None and p >= lo + 2, "a closed or profiled number is never taken (picked %s)" % p)
     check(W.pick_port({"port": 9444}) == 9444, "the stored number is reopened first")
+
+
+def part1_forced_first():
+    """0.99.1: after a sign-in change a forced read comes first; the browser only when that has failed."""
+    import cli_usage as C
+    import dispatch_gate as G
+    now = time.time()
+    sdir, cfg, cj = fresh("py-forced")
+    env = os.environ.get("DISPATCH_GUARD_CLI_FALLBACK")
+    os.environ["DISPATCH_GUARD_CLI_FALLBACK"] = "1"      # note_api() must run; the two children are stubbed below
+    starts = C.maybe_start, W.maybe_start
+    C.maybe_start = W.maybe_start = lambda *a, **k: False
+    sid, root = "sid-forced-1", os.path.dirname(sdir)
+    saved = W.node, W.chrome, U.fetch, G.owner_prompt
+    W.node = W.chrome = lambda: "here"
+    G.owner_prompt = lambda payload, s, i: True
+
+    def record(acct):
+        with open(cfg["token_usage_file"], "w", encoding="utf-8") as f:
+            json.dump({"ts": int((time.time() - 60) * 1000), "acct": acct, "five_hour": {
+                "used_percentage": 95, "resets_at": int(now + 3600)}, "seven_day": None}, f)
+
+    def prompt(i=sid):
+        return G.web_usage_prompt({"prompt": "go on"}, root, sdir, i)
+
+    def force(result):
+        U.fetch = lambda c, s: dict(result, ts=int(time.time() * 1000)) if isinstance(result, dict) else result
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            U.fetch_now(sdir, cfg, force=True)
+        return out.getvalue()
+    try:
+        good = {"five_hour": {"used_percentage": 3, "resets_at": int(now + 9000)}, "seven_day": None}
+        sign_in(cj, OTHER, label=OTHER)
+        record(ACCOUNT)
+        open(os.path.join(sdir, "fetch.failing"), "w").close()
+        v = U.verdict(sdir, cfg)
+        check(v["verdict"] == "NO-DATA" and "--fetch-now --force" in v["text"], "another account's figure: the verdict names the forced read")
+        ctx, screen = prompt()
+        check("--fetch-now --force" in ctx and "--setup" not in ctx and not screen, "after a sign-in change: a forced read first, no browser question")
+        check(prompt("sid-forced-2")[0] == ctx, "nothing is used up: until somebody ran it, every session hears it")
+        check("FAILED" not in force(good) and prompt() == ("", ""), "the forced read worked: no word about a browser")
+        record(ACCOUNT)
+        out = force("HTTP 429 rate limited (Retry-After 3600 s)")
+        check("fetch FAILED" in out, "a refused forced read says so")
+        v = U.verdict(sdir, cfg, cheap=True)
+        check(v["verdict"] == "NO-DATA" and v.get("other_account") and "--force" not in v["text"] and "--force" not in out,
+              "after it failed the verdict no longer asks for another one")
+        ctx, screen = prompt("sid-forced-2")
+        check("--setup" in ctx and "--fetch-now" not in ctx and screen, "the forced read failed: now the browser question comes")
+        sign_in(cj, "acc-3333", label="acc-3333")
+        os.remove(os.path.join(sdir, W.ASKED))
+        check("--fetch-now --force" in prompt("sid-forced-3")[0], "a failure of another account does not count for this one")
+        check("--fetch-now --force" in U.verdict(sdir, cfg)["text"], "and the verdict names the command again for this one")
+        force("HTTP 403")
+        t = time.time() + 60
+        os.utime(os.path.join(sdir, "fetch.failing"), (t, t))
+        check("--fetch-now --force" in prompt("sid-forced-3")[0], "nor does one from an earlier run of failures")
+        # the reader browser of this account wants a sign-in: its window stays where it is until a forced read failed
+        del SPAWNS[:]
+        W._write_json(os.path.join(sdir, W.READERS), {"readers": {W.current_key(): {
+            "port": 9400, "pending": False, "signin": {"kind": "org", "told": None}}}})
+        check("--fetch-now --force" in prompt("sid-forced-4")[0] and not SPAWNS, "a sign-in request waits for it too, and no window is shown")
+        os.remove(os.path.join(sdir, "fetch.failing"))
+        check(prompt("sid-forced-4") == ("", "") and not SPAWNS, "and is not made while the API answers")
+        force("HTTP 403")
+        check("M9400" in prompt("sid-forced-4")[0] and SPAWNS == [9400], "after the failed forced read the sign-in request comes, with its window")
+        force(good)
+        W._write_json(os.path.join(sdir, W.READERS), {"readers": {W.current_key(): {
+            "port": 9400, "pending": False, "signin": {"kind": "org", "told": None}}}})
+        open(os.path.join(sdir, "fetch.failing"), "w").close()
+        check("--fetch-now --force" in prompt("sid-forced-5")[0], "a forced read that WORKED a moment ago is no failed one")
+        W._write_json(os.path.join(sdir, "config.json"), {"web_usage": "off"})
+        check(prompt("sid-forced-5") == ("", ""), "web_usage off: silent")
+    finally:
+        W.node, W.chrome, U.fetch, G.owner_prompt = saved
+        C.maybe_start, W.maybe_start = starts
+        if env is None:
+            os.environ.pop("DISPATCH_GUARD_CLI_FALLBACK", None)
+        else:
+            os.environ["DISPATCH_GUARD_CLI_FALLBACK"] = env
 
 
 TOOL_CALLS = []      # every browser.cjs call part 1 makes: recorded, NEVER run (a real M9400 may be listening)
@@ -701,6 +783,7 @@ def main():
             part1()
             part1_spacing()
             part1_ask_and_port()
+            part1_forced_first()
             part1_readers()
         finally:
             W._browser_tool, W._spawn_show = real_tool, real_spawn

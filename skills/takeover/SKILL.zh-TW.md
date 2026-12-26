@@ -11,21 +11,37 @@
 TK="bash ~/.claude/dispatch-guard/run.sh takeover.py"       # Windows：%USERPROFILE%\.claude\dispatch-guard\run.cmd takeover.py
 ```
 
+## 換了帳號：先強制查一次用量（擁有者 2026-12-26）
+
+每次接手都要檢查，在第一次派工之前、也在說「查不到用量」之前。存著的用量、伺服器的拒絕和之後的等待時間，都屬於**舊**帳號，所以一般查詢會得到 NO-DATA 或舊數字，其實新帳號查得到。
+
+符合任何一項就是換了帳號：擁有者說換了；先前的 session 停在「this session can't continue on your current sign-in」；`find` 顯示 `org different`；`usage.py --verdict` 顯示 NO-DATA
+或說數字屬於別的帳號。這時執行**一次**：
+
+```bash
+bash ~/.claude/dispatch-guard/run.sh usage.py --fetch-now --force
+```
+
+- 輸出裡沒有 `fetch FAILED`：查得到，照最後一行（GO／PACE／STOP）做。不開瀏覽器、不用 Playwright，也不問擁有者要不要開。
+- 有 `fetch FAILED`（429、403 等）：不要重試。這時才輪到瀏覽器：擁有者下一次下指令時，掛鉤會問要不要用瀏覽器查用量，或請擁有者在那個瀏覽器登入。在那之前，用量一律回報為「未知」，工作照常繼續。
+- 多個 session 一起接手：整台電腦共用同一份數字，所以由帶頭的查一次，再轉達指示。其他 session 先看 `usage.py --verdict`，還是 NO-DATA 才查。短時間連查幾次，伺服器會連新帳號一起拒絕。
+
 ## 這個 session 是複製出來的（/fork）
 
 掛鉤會在開場說明，或名稱原本是「<角色> (fork)」。先前的整段對話已經在這個 session 裡，所以跳過下面的步驟 1–3：不用找、不用讀、也不用問組織。
 1. 先查真實狀態（下面的步驟 4）：複製之後，原本的 session 可能又做了一些，或做到一半中斷。讀這個角色目前的 `HANDOFF.md` 和看板紀錄。
 2. 用**這個** session 的 id 重寫角色的報到檔，並在交接檔加上 TAKEN OVER 那一行（下面的步驟 5）。
 3. 名稱會自己改回「<角色>」，只要舊視窗已經關掉。還開著就請擁有者關一次。
-4. 繼續這個角色的工作。
+4. 換了帳號（會用複製，通常就是因為這個）：照上一節強制查一次用量。
+5. 繼續這個角色的工作。
 
 ## 大家一起接手（「請大家接手繼續」）
 
 擁有者只在**一個** session 說，那個 session 就負責帶頭。專案另有代表而且開著，就把原話轉給它，由它帶頭。
 1. `$TK everyone` 列出這個專案開著的 session（角色、現在的名稱、session id），複製品也開著的舊視窗標成 `OLD WINDOW`，同一個角色開了兩個視窗標成 `TWO WINDOWS`（問擁有者由哪一個繼續，問清楚前兩個都不送），並列出最近 2 天用過、現在沒有人開著的角色。
-2. 先用一兩分鐘接下自己的角色（照上一節或下面的步驟）。
+2. 先用一兩分鐘接下自己的角色（照上一節或下面的步驟）；換了帳號時，也由你替大家強制查一次用量。
 3. 執行 `ListAgents`，再對名單上其他每個角色各送一則 `SendMessage`，絕不送給 `OLD WINDOW`。用現在列出的名稱，含 `(fork)`；名稱不唯一就加 `[ref]`。內容：擁有者的原話、
-   什麼時候在哪個 session 說的；「你是 <角色>：從你的 HANDOFF.md 繼續」；以及第一件要做的事。只有標成 `copy` 的，才加上「先照 `dispatch-guard:takeover` 的
+   什麼時候在哪個 session 說的；「你是 <角色>：從你的 HANDOFF.md 繼續」；第一件要做的事；強制查過用量的話，附上結果和「不要再查一次」。只有標成 `copy` 的，才加上「先照 `dispatch-guard:takeover` 的
    『This session is a copy』做」：沒有被複製過的 session 不可以把自己的交接檔標成已被接手。這則訊息也會讓掛鉤把對方的名稱改回來。
 4. 擁有者的話裡有「無人值守」之類的，請對方自己載入 `dispatch-guard:unattended-work`。
 5. 收齊回覆，告訴擁有者：誰已經繼續、哪些角色沒有開視窗（由擁有者用 /fork 或新 session 打開）。
@@ -52,7 +68,8 @@ TK="bash ~/.claude/dispatch-guard/run.sh takeover.py"       # Windows：%USERPRO
    - 沒有登記檔：`$TK claim-name <角色名稱>`，擁有者下一句話時、而且沒有其他開著的 session 用這個名字時，就會改成這個名字。
    - 在先前 session 寫過的每份 HANDOFF.md 加一行：
      `⛔ TAKEN OVER <YYYY-MM-DD HH:MM> by <角色> (session <你的 id>) — do not resume.`（讓它設好的鬧鐘作廢）。
-6. **用幾行告訴擁有者**：讀了什麼、任務做到哪裡、接下來做什麼 —— 然後繼續。盡早寫一份你自己的 HANDOFF.md。
+6. **換了帳號：** 強制查一次用量（見上面「換了帳號」）。
+7. **用幾行告訴擁有者**：讀了什麼、任務做到哪裡、接下來做什麼 —— 然後繼續。盡早寫一份你自己的 HANDOFF.md。
 
 ## 補充
 

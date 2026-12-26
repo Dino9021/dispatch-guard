@@ -13,6 +13,24 @@ nothing about the earlier session is changed.
 TK="bash ~/.claude/dispatch-guard/run.sh takeover.py"       # Windows: %USERPROFILE%\.claude\dispatch-guard\run.cmd takeover.py
 ```
 
+## The sign-in changed: read the usage once, by force (owner, 2026-12-26)
+
+Check this in every takeover, before the first dispatch and before you say that usage cannot be read. The stored figure, the server's refusal and the waiting time
+after it belong to the OLD account, so a plain read says NO-DATA or an old number although the new account can be read.
+
+The sign-in changed when one of these is true: the owner says so; the earlier session ended with "this session can't continue on your current sign-in"; `find` said
+`org different`; `usage.py --verdict` says NO-DATA or that the figure belongs to another account. Then run ONCE:
+
+```bash
+bash ~/.claude/dispatch-guard/run.sh usage.py --fetch-now --force
+```
+
+- No `fetch FAILED` in the output: usage is readable. Act on the last line (GO / PACE / STOP). No browser, no Playwright, no question to the owner about one.
+- `fetch FAILED` (429, 403 ...): do not repeat it. Only now is a browser the next step: at the owner's next prompt the hook asks about the usage browser, or for a sign-in in it.
+  Until then report usage as UNKNOWN and go on.
+- Several sessions taking over: the figure is shared by the whole machine, so the lead runs it, once, before passing the order on. The others look at `usage.py --verdict`
+  first and run it only if that still says NO-DATA. A handful of calls in a row makes the server refuse the new account too.
+
 ## This session is a copy (/fork)
 
 The hook says so at the start, or the session's name was `<role> (fork)`. The whole earlier conversation is already in this session, so skip steps
@@ -20,7 +38,8 @@ The hook says so at the start, or the session's name was `<role> (fork)`. The wh
 1. Check the real state first (step 4 below): the original went on or was cut off after the copy was made. Read the role's current `HANDOFF.md` and board entry.
 2. Rewrite the role's check-in with THIS session's id, and add the TAKEN OVER line to the handoff (step 5 below).
 3. The name goes back to `<role>` by itself, as soon as the old window is closed. If it is still open, ask the owner once to close it.
-4. Go on with the role's work.
+4. Sign-in changed (the usual reason for a copy)? Read the usage by force, as in the section above.
+5. Go on with the role's work.
 
 ## Everyone takes over (「請大家接手繼續」)
 
@@ -28,9 +47,9 @@ The owner says it in ONE session: that session leads. If the project has another
 1. `$TK everyone` prints this project's open sessions (role, name now, session id), marks a window whose copy is also open as `OLD WINDOW` and two windows with one role as
    `TWO WINDOWS` (ask the owner which goes on; send to neither until then), and names the roles used
    in the last 2 days that nobody has open.
-2. Take over your own role first, in a minute or two (the section above, or the steps below).
+2. Take over your own role first, in a minute or two (the section above, or the steps below), the forced usage read after a sign-in change included: you run it for everyone.
 3. `ListAgents`, then one `SendMessage` to every other role on the list, never to an `OLD WINDOW`. Use the name as listed now, `(fork)` included, with its `[ref]` when it is not
-   unique. Say: the owner's words verbatim, when and in which session they were said; "you are <role>: go on from your HANDOFF.md"; and the first thing to do. Only to a row marked `copy`,
+   unique. Say: the owner's words verbatim, when and in which session they were said; "you are <role>: go on from your HANDOFF.md"; the first thing to do; and, when you ran the forced usage read, its result and "do not run it again". Only to a row marked `copy`,
    add "follow `dispatch-guard:takeover`, 'This session is a copy', first": a session that was never copied must not mark its own handoff as taken over. Your message also makes the hook restore that session's name.
 4. When the owner's words include 無人值守 or the like, tell each to load `dispatch-guard:unattended-work` itself.
 5. Collect the answers. Tell the owner: who goes on, and which roles have no open window (the owner opens those with /fork or a new session).
@@ -63,7 +82,8 @@ a deletion the owner was asked about): that stays waiting.
      other open session holds the name.
    - In every HANDOFF.md the earlier session wrote, add one line:
      `⛔ TAKEN OVER <YYYY-MM-DD HH:MM> by <role> (session <your id>) — do not resume.` (so its armed alarm stands down).
-6. **Tell the owner in a few lines** what you read, where the task stands, and what you do next - then continue it.
+6. **Sign-in changed?** Read the usage by force ("The sign-in changed" above).
+7. **Tell the owner in a few lines** what you read, where the task stands, and what you do next - then continue it.
    Write a fresh HANDOFF.md of your own early.
 
 ## Notes

@@ -458,6 +458,7 @@ python install.py --check    # 只看它會做什麼，不會動任何東西
 ⭐ **第三個來源：登入 claude.ai 的瀏覽器（0.94.0）。** 前兩個都拿不到數字時，一個專用、縮到最小的瀏覽器在自己的分頁
 （名稱「dispatch-guard 用量 usage」）裡查 claude.ai 的用量；每次都確認帳號和組織跟 Claude Code 相同，答案的 `as_of`
 比現有紀錄新才存，外掛不複製 cookie。只在擁有者同意後設定：伺服器擋了 30 分鐘以上，助理會在擁有者下指令時問一次。
+**開瀏覽器之前一定先強制查一次（0.99.1）：** 換帳號後，舊帳號的拒絕和等待時間還在，所以助理會先跑 `usage.py --fetch-now --force`；這樣還是查不到，才會問你要不要開瀏覽器、或請你登入。
 `bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` 看狀態；config `"web_usage": "off"` 關掉。紀錄在 `fetch.log`（`WEB ...`）。
 ⭐ **每個 Claude Code 帳號一個瀏覽器（0.95.1）。** 外掛記住哪個帳號用哪個編號的瀏覽器，永遠用現在登入的帳號的那一個讀；換到沒有瀏覽器的帳號時，助理會問要不要另外開一個（`--setup --port <n>` 指定一個已開好的）。瀏覽器登入的帳號不對或登出時，你下一次下指令會被告知一次，同時那個瀏覽器被還原、帶到前面；讀成功後自動縮小。存著的用量屬於另一個帳號時，煞車判斷是 NO-DATA、用量列顯示 `--`，直到讀到現在帳號的數字。
 
@@ -1874,7 +1875,7 @@ dispatch_gate.py        ← 每次工具呼叫都是新行程，跟上面沒有�
   擴充套件確實從不呼叫狀態列，但 gate 會自己 fork 一個背景刷新，所以 `hard_pct_5h`ct` 有數字可以比。
   ⚠ 第一次判定仍然可能是「還沒有數字」—— 那一刻 fetch 才剛送出去。⛔ 但如果**每個** session
   都這樣說，那就是 fetch 一直失敗，不是還沒回來：跑 `usage.py --fetch-now` 看原因。
-  它遵守 429 退避，沒查的時候會印 `no call spent`；擁有者要時，`usage.py --fetch-now --force` 不管退避直接查一次（0.85.1）。
+  它遵守 429 退避，沒查的時候會印 `no call spent`；`usage.py --fetch-now --force` 不管退避直接查一次（0.85.1）：擁有者要時，或換了帳號之後（0.99.1）。
 - ⛔ **只有「還可能是真的」的百分比才會顯示。**
   沒資料、資料比 `stale_min` 還舊、以及視窗其實已經翻頁了，三種情況都顯示 `--`。
   往低估的方向錯是危險的那一邊：一個凍住的低數字，會在最該踩煞車的時候把煞車鬆開。
@@ -2433,7 +2434,9 @@ whether to install the CLI. `DISPATCH_GUARD_CLI_FALLBACK=0` turns it off.
 browser makes the claude.ai usage request in its own tab (named "dispatch-guard 用量 usage"). Every read checks that
 the account and org equal Claude Code's, and the figure is stored only when its `as_of` is newer than the stored
 record; the plugin copies no cookie. Set up only with the owner's yes: after 30 minutes of refusals the agent asks
-once, at an owner's prompt. `bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` shows it; config
+once, at an owner's prompt. **A forced read always comes before a browser (0.99.1):** after a sign-in change the old
+account's refusal and waiting time are still in force, so the agent first runs `usage.py --fetch-now --force`; only when that
+fails too are you asked about a browser, or for a sign-in in it. `bash ~/.claude/dispatch-guard/run.sh web_usage.py --status` shows it; config
 `"web_usage": "off"` turns it off. Logged in `fetch.log` (`WEB ...`).
 ⭐ **One browser per Claude Code account (0.95.1).** The plugin remembers which numbered browser each account uses and always reads with the current account's; on an account with none, the agent asks whether to open another one (`--setup --port <n>` hands it an open one). A browser signed in to another account, or signed out, is said once at your next prompt while that browser is restored and brought to the front; it minimizes itself after a good read. A stored figure that belongs to another account is NO-DATA for the brake and `--` on the usage line until the current account's figure is read.
 
@@ -4020,8 +4023,8 @@ Read this before trusting it. Every item is a way it can look like it is working
   the gate forks its own refresh, so `hard_pct_5h` has a number to compare against. ⚠ The first verdict of a fresh install can still
   read "no numbers yet" — the fetch has only just gone out. ⛔ If EVERY session says it, the
   fetch is failing rather than pending: `usage.py --fetch-now` prints the reason. It obeys the 429
-  backoff and prints `no call spent` when it made no call; on the owner's word, `usage.py --fetch-now --force`
-  spends one anyway (0.85.1).
+  backoff and prints `no call spent` when it made no call; `usage.py --fetch-now --force` spends one anyway
+  (0.85.1): on the owner's word, or once after a sign-in change (0.99.1).
 - ⛔ **A percentage is shown only while it can still be true.** No data, data older than
   `stale_min`, and a window that has already turned over all render as `--`. Under-reading is the
   dangerous direction: a frozen low number holds the brake off exactly when it should fire.

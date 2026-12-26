@@ -112,7 +112,7 @@ logs to `.claude/dispatch_gate.log` (fallback `%TEMP%/dispatch_gate_error.log`).
 
 | gap | what to do |
 |---|---|
-| no usage data = no brake | usually self-clears (the gate forks a background refresh); every session saying NO-DATA = the fetch is failing — run `usage.py --fetch-now` |
+| no usage data = no brake | usually self-clears (the gate forks a background refresh); every session saying NO-DATA = the fetch is failing — run `usage.py --fetch-now`; after a sign-in change run `usage.py --fetch-now --force` once (0.99.1). The browser question and its sign-in request wait until such a forced read has failed for the current account (`web-forced.json`) |
 | a prompt naming no task folder gets only a loose plan check | name the output file in every prompt |
 | a prompt naming several task folders passes if any has a fresh plan | a narrowing, not an exact test |
 | the plan check is a timestamp, not a reading | it catches forgetting, not cheating |

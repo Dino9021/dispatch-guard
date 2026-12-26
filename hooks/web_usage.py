@@ -25,6 +25,7 @@ Files in the state directory:
   web-usage.json     0.94.0's single reader: migrated once, never written again
   web-usage.choice   {"choice": "yes"|"later"|"never", "at"} - the owner's answer to the setup question
   web-usage.asked    {"sid", "at"} - when the question was last asked on this machine
+  web-forced.json    {"key", "ok", "at"} - the last `usage.py --fetch-now --force`: no browser before one has failed (0.99.1)
   web.claim          mtime = when the last read child was started (the spacing)
   web-decide.lock    O_EXCL, held for microseconds while deciding
   web-run.lock       held through a whole read or reload, so the two never overlap (ADR N2)
@@ -61,6 +62,7 @@ MAP_STALE = 10
 SIGNIN_POLL = 30 * 60        # a sign-in request: a read every minute for this long after the owner was told (ADR B4)
 CHOICE = "web-usage.choice"
 ASKED = "web-usage.asked"
+FORCED = "web-forced.json"
 CLAIM = "web.claim"
 DECIDE_LOCK = "web-decide.lock"
 RUN_LOCK = "web-run.lock"
@@ -800,6 +802,46 @@ def should_ask(sdir, record_ts, now=None, record_other=False):
     if isinstance(asked, dict) and now - float(asked.get("at") or 0) < LATER:
         return "asked"                                   # no answer = Not now
     return None
+
+
+def failing_since(sdir):
+    """When the API's present run of failures began, or None while it answers."""
+    try:
+        return os.path.getmtime(os.path.join(sdir, "fetch.failing"))
+    except OSError:
+        return None
+
+
+def note_forced(sdir, ok):
+    """`usage.py --fetch-now --force` just ran, for the account Claude Code uses now."""
+    _write_json(os.path.join(sdir, FORCED), {"key": current_key(), "ok": bool(ok), "at": time.time()})
+
+
+def forced_failed(sdir):
+    """A forced read failed for THIS account in this run of failures: only then is a browser the next step (owner
+    2026-12-26: 「只有在 usage.py --fetch-now --force 後還是讀不到，被 block，才要開瀏覽器」)."""
+    since, f = failing_since(sdir), _read_json(os.path.join(sdir, FORCED))
+    return bool(since is not None and isinstance(f, dict) and f.get("ok") is False and f.get("key") == current_key()
+                and float(f.get("at") or 0) >= since - 2)        # 2 s: a disk that keeps coarse file times
+
+
+def force_notice(sdir, seen_path, record_ts, now=None, record_other=False):
+    """(context, log line) instead of a browser question or sign-in request, while no forced read has failed (0.99.1).
+
+    Measured on the Mac 2026-12-22 21:13 and 2026-12-24 16:02: the first read after a sign-in change got a 403, and one
+    to two minutes later the owner was asked for a browser. The refusal and its waiting time belonged to the old account."""
+    if off(sdir) or failing_since(sdir) is None or forced_failed(sdir):
+        return "", ""
+    st = load_state(sdir)
+    signin = signin_open(st) and st["signin"].get("told") is None
+    if not signin and (os.path.exists(seen_path) or should_ask(sdir, record_ts, now, record_other) is not None):
+        return "", ""
+    return (" dispatch-guard: Claude's usage cannot be read now. BEFORE the owner's request, run this ONCE: "
+            "`bash ~/.claude/dispatch-guard/run.sh usage.py --fetch-now --force` - after a sign-in change the old account's "
+            "refusal and waiting time are still in force, and this reads the new account at once. No `fetch FAILED` in its "
+            "output: usage is readable, act on its last line. `fetch FAILED`: go on with the request; the question about a "
+            "usage browser then comes by itself at the owner's next prompt. Do not open a browser or use Playwright to look "
+            "up usage, and do not ask the owner about one now."), "USAGE-FORCE-FIRST"
 
 
 def prompt_notice(sdir, sid, seen_path, record_ts, now=None, record_other=False):

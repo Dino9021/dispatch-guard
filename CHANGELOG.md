@@ -33,6 +33,17 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.99.1
+
+- **換帳號後先強制查一次用量，還是查不到才開瀏覽器**（擁有者 2026-12-26：「如果發現更換帳號的時候，要跑一次 usage.py --fetch-now --force…只有在…還是讀不到，被 block，才要開瀏覽器」）。
+  原因：換帳號後第一次查詢常被拒（403），存著的數字和等待時間都還是舊帳號的，一兩分鐘內助理就來問要不要開瀏覽器（這台 Mac 在 12-22 和 12-24 各發生一次）。
+  - skill `takeover` 三種接手方式都加了這一步；「請大家接手繼續」時由帶頭的 session 查一次，其他的不重複查。
+  - 掛鉤在強制查詢失敗之前，不再問要不要開瀏覽器，也不把用量瀏覽器的視窗叫出來。失敗紀錄只對當時的帳號、那一段失敗期間有效。
+  - 數字屬於別的帳號時，`--verdict` 會直接寫出該執行的指令；這個帳號已經強制查過而失敗時就不再寫，免得每個 session 各查一次。
+- **修正：** `"web_usage": "off"` 時，先前沒完成的瀏覽器登入要求不會再跳出來。
+
+---
+
 ## 0.99.0
 
 - **磁碟空間：外掛只提醒，由各專案的 session 自己清理**（擁有者 2026-12-26：「dispatch-guard plugin 本身只做提醒…刪除工作留給個專案 session 做」）。
@@ -4394,6 +4405,18 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.99.1
+
+- **After a sign-in change the usage is read once by force; a browser only when that fails too** (owner 2026-12-26). The first read after a sign-in change is often
+  refused (403), and the stored figure and the waiting time are still the old account's, so within one or two minutes the agent asked for a browser (on the
+  Mac on 12-22 and 12-24).
+  - The `takeover` skill has this step in all three ways to take over. With 「請大家接手繼續」 the leading session reads once and the others do not repeat it.
+  - Until a forced read has failed, the hook neither asks about a usage browser nor shows its window. A failure counts only for that account and that run of failures.
+  - When the stored figure is another account's, `--verdict` names the command to run, but not after a forced read of this account has failed: otherwise every session would spend one.
+- **Fixed:** with `"web_usage": "off"` an unfinished browser sign-in request no longer comes up.
 
 ---
 
