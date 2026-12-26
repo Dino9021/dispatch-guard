@@ -81,8 +81,9 @@ CHECKS = [
     ("role title",    [os.path.join(DEBUG_DIR, "test_role_title.py")]),
     # ⚠ 0.75.12: the one way to delete scratch. Refusals run --dry-run, deletes touch fixtures only.
     ("scratch clean", [os.path.join(DEBUG_DIR, "test_scratch_clean.py")]),
-    # 0.97.0: who is told about scratch, and what may be deleted by a program (ADR Memory/tasks/20261225-120541-cache-disk-expiry).
-    ("scratch expire", [os.path.join(DEBUG_DIR, "test_scratch_expire.py")]),
+    # 0.97.0: who is told about scratch, and who is told, and that nothing is deleted by a program (ADR Memory/tasks/20261225-120541-cache-disk-expiry).
+    ("disk space",    [os.path.join(DEBUG_DIR, "test_disk_space.py")]),
+    ("codex clean",   [os.path.join(DEBUG_DIR, "test_codex_clean.py")]),
     # ⛔ 0.64.0 shipped a cowork SKILL.md whose frontmatter was invalid YAML, and the skill
     # vanished from every session without a warning. This reads each SKILL.md the way the
     # loader does. See its docstring.

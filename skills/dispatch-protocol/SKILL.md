@@ -109,8 +109,7 @@ written, ONLY inside its own `scratch/<subtask>/` - never the repository's folde
 sub-task's - and the report says what was built, how large, and that it was deleted. When a
 sub-task returns, the dispatcher checks THAT sub-task's scratch size (`du -sh`, at the path its report
 names) and deletes leftovers of that kind there, after reading the report. Measured 2026-10-20: one project's sub-tasks kept review
-copies of an iOS build and its scratch reached 37 GiB in three days. Nobody else cleans it in
-normal times - see "Your finished task's scratch" below for the one emergency exception.
+copies of an iOS build and its scratch reached 37 GiB in three days. Nobody else cleans it.
 
 ⛔ **Never delete through a link.** Remove the link itself first - on Windows `rmdir` the junction,
 on macOS/Linux `unlink` it (or `rm` without a trailing slash) - and never delete with `find -L` or a
@@ -141,10 +140,7 @@ when it has grown by 1 GiB). You know what those files are, so act on it: task n
 no longer needed, never a running sub-agent's folder; copy cited evidence to `evidence/<NN>/`; put an empty file named
 **`.dispatch-guard-keep`** in a folder that must stay (in the sub-task folder, in `scratch/` or in the task folder);
 delete the rest with `scratch_clean.py --unit <scratch/NN>...`, which takes whole sub-task folders, under the
-configured root only. `scratch_clean.py` refuses a marked folder. ⚠ **Mark anything you will want after 3 days without
-touching it:** when the scratch disk is still under 30 GiB free an hour after the first session was told, a machine whose
-owner set `scratch_emergency: "delete"` deletes unmarked sub-task folders nobody touched for 3 days, oldest first
-(the default is `"list"`: nothing is deleted). ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`.
+configured root only. `scratch_clean.py` refuses a marked folder. ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`.
 
 ⚠ **Say both paths in the prompt** - its scratch folder as the SessionStart note gives it, and
 `evidence/<NN>/`. A sub-task cannot infer them, and an agent told only "write your report to X" will put
@@ -408,6 +404,33 @@ output **verbatim** into the task folder while the run is in progress (the super
 tool cannot). Record the verdict in `progress.md`, never by editing the output file. Once the result is
 recorded - with anything only the log holds, such as the session id - delete the log (the log rule
 above). Keep the prompt and the final output. Same wording as the global user-CLAUDE.md.
+
+### Codex's own copies are temporary: take what you need when the call returns (owner, 2026-12-26)
+
+Codex keeps its own copy of every session (`<Codex home>/sessions`) and of every image it draws (`<Codex home>/generated_images/<session id>`),
+in `~/.codex` and in each registered account's folder. Nobody else cleans them, and in six weeks they took 100 GB of one machine's disk.
+- **When the call returns**, copy what the project needs - the answer, the images - to a path INSIDE the project, check it, and cite that path.
+  Never cite, link to or build from a file under a Codex home: it will be gone.
+- **Session logs:** keep the 3 most recent days THAT HAVE RECORDS, per Codex home (not the last 3 calendar days). `codex exec resume` works
+  only that far back; what must outlive it goes into the progress record.
+- **Images:** keep an image folder until it has been untouched for 3 days. A project that needs longer copies its images out before that.
+- **Your project's sessions delete your project's old ones; dispatch-guard never does it for you.** Run it in your project's folder:
+  `bash ~/.claude/dispatch-guard/run.sh codex_clean.py` shows what would go, `--delete` deletes it for good (`--keep <id>` leaves one out). It keeps
+  what the two rules above keep, and a call that was continued after its first turn, and never touches another project's. Never delete files under a Codex home by hand. With several sessions in one
+  project, one of them runs it.
+
+### Disk space: the project cleans, the plugin only reminds (owner, 2026-12-26)
+
+A full disk loses data and breaks work that cannot be repaired. Only the project knows what it still needs, so dispatch-guard deletes nothing by
+itself; each project's sessions do. `scratch/` on the throwaway disk is not the only place that fills up.
+- **When a task ends, and whenever space is short**, delete YOUR project's leftovers: build output and dependency folders nobody is using now
+  (`node_modules`, `.build`, `build`, `dist`, `DerivedData`, `Pods`) and old `<task_root>/*/scratch/` folders, after copying out what a report
+  cites. Look before you delete (size, last use, `git ls-files`, who cites it). Never touch another project's folder, a running build's output,
+  or anything git tracks. Report how much was freed.
+- **Nothing left to delete?** Then the free share of the disk decides (the gate tells every session when it falls to one of these):
+  - **30% or less, and again at 20% or less:** warn the owner, naming the disk, what is free and what is using it.
+  - **10% or less: stop.** Finish what is in flight, commit your state, write `HANDOFF.md` in your task folder, start no new task, and ask the
+    owner to make room now. (Whoever tells a session to stop, for any reason, asks for the `HANDOFF.md` too: owner, 2026-12-26.)
 
 ## If you are the one who was dispatched
 

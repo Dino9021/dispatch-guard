@@ -941,6 +941,7 @@ def case_review_a_gaps(gate, resume):
         assert "first minute AFTER the reset" in o and "shortly before" not in o, o
     # M19 a resumed session is a wake
     assert gate.wake_reason({"hook_event_name": "SessionStart", "source": "resume"}, {}) == "resumed"
+    assert "copy" in gate.wake_reason({"hook_event_name": "SessionStart", "source": "fork"}, {})
     # fix: no session id, nothing to check in with - WITH a live peer, so "no peer" cannot be
     # what returns early (the first version of this pin was blind that way; mutation AF2)
     with scratch_dir("gap-no-sid") as work:

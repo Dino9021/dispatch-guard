@@ -10,6 +10,7 @@ Run it through the launcher: `bash ~/.claude/dispatch-guard/run.sh takeover.py <
   show <session id> <from>[-<to>] [--full] [--sidechain] [--org-confirmed]   those turns verbatim
   tail <session id> [N] [--full] [--org-confirmed]               the last N turns (default 5) + how it ended
   org <session id>                                               same / different / unknown (no id printed)
+  everyone                                                       the open sessions of this project, and roles nobody has open
   claim-name <name> [--session <this session id>]                name THIS session at its next prompt
 
 ⛔ READ-ONLY on every transcript, and the account binding (`session-owner`, `history-suppression`) is never touched:
@@ -91,8 +92,21 @@ def _lines(path, deep=True):
 
 # ---------------------------------------------------------------------------- find
 
+FORKED = re.compile(r"^(.+) \(fork(?: \d{1,15})?\)$")   # Claude Code's own pattern for a copy's title (2.1.358)
+
+
+def fork_base(title):
+    """The name of the session a copy was made from, "" when `title` is no copy's (0.99.0, ADR 20261226-101500). The `_` of an
+    original that was copied before its first prompt after a restart goes too."""
+    m, name = FORKED.match((title or "").strip()), ""
+    while m:
+        name = m.group(1).strip()
+        m = FORKED.match(name)
+    return name[:-len(TEMP)] if name.endswith(TEMP) and len(name) > len(TEMP) else name
+
+
 def names_of(path, deep=False):
-    """Every name the session held: customTitle / agentName values, also with one trailing `_` stripped (R2-3),
+    """Every name the session held: customTitle / agentName values, also with ` (fork)` or one trailing `_` stripped (R2-3),
     plus `<sid>/custom-title.json` when present (F4)."""
     names = set()
     entries, _bad = _lines(path, deep)
@@ -109,6 +123,7 @@ def names_of(path, deep=False):
             names.add(v.strip())
     except (OSError, ValueError, AttributeError):
         pass
+    names |= {fork_base(n) for n in names} - {""}
     names |= {n[:-len(TEMP)] for n in names if n.endswith(TEMP) and len(n) > len(TEMP)}
     return names
 
@@ -169,6 +184,82 @@ def _cwd(path):
         if isinstance(e, dict) and isinstance(e.get("cwd"), str):
             return e["cwd"]
     return "?"
+
+
+# ---------------------------------------------------------------------------- everyone (0.99.0, ADR 20261226-101500 D3)
+
+def _title_and_origin(path):
+    """(the last title without ` (fork)` / `_`, the id of the session it was copied from or "")."""
+    title, origin = "", ""
+    for e in _lines(path, deep=False)[0]:
+        if not isinstance(e, dict):
+            continue
+        if isinstance(e.get("customTitle"), str) and e["customTitle"].strip():
+            title = e["customTitle"].strip()
+        f = e.get("forkedFrom")
+        if not origin and isinstance(f, dict) and isinstance(f.get("sessionId"), str):
+            origin = f["sessionId"]
+    return role_of(title), origin
+
+
+def role_of(title):
+    title = title.strip() if isinstance(title, str) else ""
+    return fork_base(title) or (title[:-len(TEMP)] if len(title) > len(TEMP) and title.endswith(TEMP) else title)
+
+
+def everyone(root, dirs, me=None, days=2, now=None):
+    """({"role", "name", "sid", "state", "kind"} of every open session of the project at `root`, [role names nobody has open]).
+    Read-only. `kind`: "copy", "original" (a copy of it with the same role is open too), "twice" (another window has this role) or "".
+    The project is the git repository, its linked worktrees included."""
+    import codex_clean
+    import dispatch_gate as dg
+    import role_title
+    now = time.time() if now is None else now
+
+    cache = {}
+
+    def owner(path):
+        path = codex_clean._norm(path)
+        return codex_clean._git_owner(path, cache) or codex_clean._norm(dg.repo_root(path))
+
+    def ours(cwd):
+        return isinstance(cwd, str) and os.path.isdir(cwd) and owner(cwd) == owner(root)
+
+    rows, seen = [], set()
+    for d in dirs:
+        for p in glob.glob(os.path.join(d, "sessions", "*.json")):
+            try:
+                with open(p, encoding="utf-8") as f:
+                    r = json.load(f)
+            except (OSError, ValueError):
+                continue
+            sid = r.get("sessionId") if isinstance(r, dict) else None
+            if (not sid or sid in seen or r.get("entrypoint") == "sdk-cli" or not ours(r.get("cwd"))
+                    or not role_title._alive(r.get("pid"))):
+                continue
+            seen.add(sid)
+            path = locate(sid, dirs)
+            rows.append({"role": role_of(r.get("name")), "name": str(r.get("name") or ""), "sid": sid, "state": r.get("status") or "?",
+                         "from": _title_and_origin(path)[1] if path else "", "me": sid == me})
+    origins = {(r["from"], r["role"]) for r in rows if r["from"]}      # a copy the owner gave another role is another session
+    for r in rows:
+        r["kind"] = "original" if (r["sid"], r["role"]) in origins else "copy" if r["from"] else ""
+    for r in rows:
+        if r["role"] and r["kind"] != "original" and any(o is not r and o["role"] == r["role"] and o["kind"] != "original" for o in rows):
+            r["kind"] = "twice"
+    absent, open_roles = {}, {r["role"] for r in rows}
+    for p in transcripts(dirs):
+        try:
+            at = os.stat(p).st_mtime
+        except OSError:
+            continue
+        if os.path.splitext(os.path.basename(p))[0] in seen:
+            continue
+        if now - at <= days * 86400 and ours(_cwd(p)):
+            role = _title_and_origin(p)[0]
+            if role and role not in open_roles:
+                absent[role] = max(at, absent.get(role, 0))
+    return sorted(rows, key=lambda r: (r["role"], r["kind"] == "original")), sorted(absent.items(), key=lambda kv: -kv[1])
 
 
 # ---------------------------------------------------------------------------- organization (R2-5, F1, F2)
@@ -476,6 +567,20 @@ def main(av):
             live = " LIVE? (written in the last 5 minutes - close its tab first)" if time.time() - mt < 300 else ""
             print("%s  last %s  %.1f MB  cwd %s  org %s%s" % (sid, time.strftime("%Y-%m-%d %H:%M", time.localtime(mt)),
                                                                size / 1e6, cwd, org_status(p), live))
+        return 0
+    if cmd == "everyone":
+        import dispatch_gate as dg
+        root = dg.repo_root(os.getcwd())
+        rows, absent = everyone(root, dirs, me)
+        print("open sessions of %s:" % root)
+        for r in rows:
+            note = ("  <- this session" if r["me"] else "  OLD WINDOW: a copy of it is open - send it nothing; the owner can close it"
+                    if r["kind"] == "original" else "  TWO WINDOWS have this role: ask the owner which one goes on"
+                    if r["kind"] == "twice" else "")
+            print("  %-24s name now: %-32s %-6s %s%s%s" % (r["role"] or "(no name)", r["name"], r["state"], r["sid"],
+                                                        "  copy" if r["kind"] == "copy" else "", note))
+        print("used here in the last 2 days, open nowhere now: %s"
+              % (", ".join("%s (last %s)" % (n, time.strftime("%m-%d %H:%M", time.localtime(t))) for n, t in absent) or "none"))
         return 0
     if cmd == "claim-name" and rest:
         rc, msg = claim_name(rest[0], me)

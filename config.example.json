@@ -234,18 +234,11 @@
     "_scratch_note_zh": "0.97.0。true：session 寫下任務的 HANDOFF.md 或 RESULT.md 時，提示它那個任務在 scratch_root 底下留了什麼、怎麼清（100 MiB 以上才提示）。false：不提示。",
     "scratch_note": true,
 
-    "_scratch_emergency": "0.97.0. What happens when scratch_root's disk stays nearly full (still under scratch_low_gib an hour after the first session was told). \"list\" (default): only writes scratch-expire-would-delete.txt. \"delete\": deletes sub-task scratch folders untouched for scratch_min_age_days, oldest first, until scratch_target_gib are free; a folder with an empty .dispatch-guard-keep file in it is never deleted. \"off\": neither. Read ONLY from this per-machine file, like every scratch_* and temp_* key below.",
-    "_scratch_emergency_zh": "0.97.0。scratch_root 那顆碟快滿時怎麼辦（第一個 session 收到通知滿一小時後，剩餘空間仍低於 scratch_low_gib）。\"list\"（預設）：只寫一份清單 scratch-expire-would-delete.txt。\"delete\"：從最久沒動的開始，刪除 scratch_min_age_days 天沒人碰的子任務 scratch，直到剩 scratch_target_gib；裡面有 .dispatch-guard-keep 空檔案的資料夾永遠不刪。\"off\"：都不做。只從這個「每台機器各一份」的檔案讀，下面所有 scratch_*、temp_* 也是。",
-    "scratch_emergency": "list",
-    "scratch_low_gib": 30,
-    "scratch_target_gib": 50,
-    "scratch_min_age_days": 3,
-
-    "_temp_expire_dirs": "0.97.0. Temp folders on this machine to clean once a day, as full paths (for example the folder TMPDIR points at). An entry goes whole, when nothing in it was touched for temp_expire_days. temp_expire: \"list\" (default) only writes temp-scratch-expire-would-delete.txt; \"delete\" deletes; \"off\". A disk root, the home folder, a git repository, a link and anything overlapping scratch_root are refused.",
-    "_temp_expire_dirs_zh": "0.97.0。這台機器上每天清一次的暫存資料夾，寫完整路徑（例如 TMPDIR 指到的那個）。裡面的項目 temp_expire_days 天沒人碰才整個刪。temp_expire：\"list\"（預設）只寫清單 temp-scratch-expire-would-delete.txt；\"delete\" 真的刪；\"off\" 不做。磁碟根目錄、家目錄、git 專案、連結、和 scratch_root 重疊的路徑一律拒絕。",
-    "temp_expire_dirs": [],
-    "temp_expire": "list",
-    "temp_expire_days": 7,
+    "_disk_note": "0.99.0. true: every session is told when a disk its project uses (the project's, ~/.claude's and ~/.codex's, scratch_root's) is short of space. It is told to clean its own project's leftovers; with nothing left to delete it warns the owner, and at disk_stop_pct it writes HANDOFF.md and stops. This plugin deletes nothing by itself and refuses nothing. disk_warn_pct: percent free at which it is told, once each. disk_stop_pct: the stop line, repeated every hour.",
+    "_disk_note_zh": "0.99.0。true：專案用到的磁碟（專案所在的、~/.claude 和 ~/.codex 所在的、scratch_root 所在的）空間不足時，提醒每個 session 先清自己專案的殘留；沒東西可清就警告擁有者，到了 disk_stop_pct 就寫好 HANDOFF.md 並停止作業。外掛自己什麼都不刪，也不擋任何動作。disk_warn_pct：剩餘百分比到這些值時各提醒一次。disk_stop_pct：停止線，每小時再提醒一次。",
+    "disk_note": true,
+    "disk_warn_pct": [30, 20],
+    "disk_stop_pct": 10,
 
     "_plan_glob": "What a dispatch plan is called inside a task folder. A dispatch with no matching file written in this session is refused.",
     "_plan_glob_zh": "在任務資料夾裡，派工計畫叫什麼名字。這個 session 沒有寫過相符檔案的派工會被拒絕。",

@@ -62,6 +62,10 @@ def load_gate(sdir):
     # ⚠ 0.93.4: no case measures the REAL WindowServer - its count would leak into every notice.
     # case_windowserver_ports sets the platform and a fake runner for itself.
     dispatch_gate.cmd_guards.WS_PLATFORM = "not-measured"
+    # ⚠ 0.99.0: nor the REAL disks - on a machine under 30 % free the notice leaked into every case. test_disk_space.py
+    # puts its own in place.
+    import disk_space
+    disk_space.disks = lambda *_a, **_k: []
     return dispatch_gate
 
 
@@ -3802,8 +3806,8 @@ def case_model_switch_and_hold(gate, sdir, root):
                                 "        pass\n"),
             "F4 same model": ('        if same_model(last, model):\n            return None\n        if last == "clear":',
                               '        if last == model:\n            return None\n        if last == "clear":'),
-            "F5 clear keeps": ('        if payload.get("source") in ("startup", "resume") and not payload.get("agent_id"):\n            drop_state(sdir, payload.get("session_id"), "model-current")',
-                               '        if payload.get("source") in ("startup", "resume", "clear") and not payload.get("agent_id"):\n            drop_state(sdir, payload.get("session_id"), "model-current")'),
+            "F5 clear keeps": ('        if payload.get("source") in ("startup", "resume", "fork") and not payload.get("agent_id"):\n            drop_state(sdir, payload.get("session_id"), "model-current")',
+                               '        if payload.get("source") in ("startup", "resume", "fork", "clear") and not payload.get("agent_id"):\n            drop_state(sdir, payload.get("session_id"), "model-current")'),
             "answered kept": ('            put_state(sdir, sid, "model-prompt-held", "%s\\n%s\\nanswered" % (held[0], epoch))\n',
                               '            drop_state(sdir, sid, "model-prompt-held")\n'),
             "held epoch": ('    if held and len(held) > 1 and same_model(held[0], model) and held[1] == epoch:',

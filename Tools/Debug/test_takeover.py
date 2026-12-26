@@ -190,6 +190,62 @@ def main():
             ts = T.turns([user("go"), assistant({"type": "tool_use", "id": "h1", "name": "Write",
                                                  "input": {"file_path": hf, "content": "x"}})])
             check(T.handoffs(ts) == [hf], "handoffs: the old session's HANDOFF.md found from its Write call")
+            # 0.99.0: everyone - the project's open sessions, copies told from originals, and roles nobody has open
+            check([T.fork_base(x) for x in ("A (fork)", "A (fork 12)", "A_ (fork)", "A", "A_", "", None, "A (fork) (fork 2)")]
+                  == ["A", "A", "A", "", "", "", "", "A"], "fork_base: Claude Code's marks only")
+            here, there = os.path.join(d, "one"), os.path.join(d, "two")
+            for r in (here, there):
+                os.makedirs(os.path.join(r, ".git"))
+                os.makedirs(os.path.join(r, "sub"))
+            c2 = os.path.join(d, "cfg2")
+            os.makedirs(os.path.join(c2, "sessions"))
+            now = time.time()
+
+            def opened(sid, title, cwd, name=None, origin=None, pid=None, old=0, **more):
+                es = [dict(user("x"), cwd=cwd, **({"forkedFrom": {"sessionId": origin}} if origin else {})),
+                      {"type": "custom-title", "customTitle": "Earlier"}, {"type": "custom-title", "customTitle": title}]
+                os.utime(write_session(c2, sid, es), (now - old * 86400,) * 2)
+                if name:
+                    with open(os.path.join(c2, "sessions", sid + ".json"), "w", encoding="utf-8") as f:
+                        json.dump(dict({"sessionId": sid, "name": name, "cwd": cwd, "pid": pid or os.getpid(),
+                                        "status": "idle"}, **more), f)
+            opened("o1", "R-1", here, "R-1")
+            opened("c1", "R-1 (fork)", here, "R-1 (fork)", origin="o1")
+            opened("c2", "R-2", os.path.join(here, "sub"), "R-2", origin="o2")
+            opened("o2", "R-2", here)
+            opened("o3", "R-3_", here, "R-3", pid=999999)
+            opened("o4", "R-4", here, old=5)
+            opened("x1", "X-1", there, "X-1")
+            os.makedirs(os.path.join(here, "docs"))
+            open(os.path.join(here, "docs", "CLAUDE.md"), "w").close()
+            opened("c5", "R-5", os.path.join(here, "docs"), "R-5", origin="o1")      # a copy the owner gave another role
+            opened("t1", "R-6", here, "R-6")
+            opened("t2", "R-6", here, "R-6 (fork)", origin="gone")
+            opened("n1", "", here, 7)
+            opened("w1", "watcher", here, "watcher", entrypoint="sdk-cli")
+            rows, absent = T.everyone(here, [c2], me="c2")
+            check(any(r["sid"] == "n1" for r in rows), "everyone: a name that is no text stops nothing")
+            check(sorted((r["role"], r["sid"], r["kind"], r["me"]) for r in rows if r["sid"] != "n1")
+                  == [("R-1", "c1", "copy", False), ("R-1", "o1", "original", False), ("R-2", "c2", "copy", True), ("R-5", "c5", "copy", False),
+                      ("R-6", "t1", "twice", False), ("R-6", "t2", "twice", False)],
+                  "everyone: open sessions of this project only; the copy before its original")
+            check([n for n, _t in absent] == ["R-3", "watcher"] or [n for n, _t in absent] == ["watcher", "R-3"],
+                  "everyone: a role nobody has open is named; a former name, another project and old ones are not")
+            here0 = os.getcwd()
+            os.chdir(here)
+            try:
+                os.environ["CLAUDE_CONFIG_DIR"] = c2
+                rc, out = run(["everyone", "--session", "c2"])
+            finally:
+                os.chdir(here0)
+                os.environ["CLAUDE_CONFIG_DIR"] = cfg
+            check([r["sid"] for r in rows if r["role"] == "R-1"] == ["c1", "o1"], "everyone: the copy before its original")
+            opened("o9", "R-9", here, "R-9")
+            opened("c9", "R-10", here, "R-10", origin="o9")
+            check(all(r["kind"] != "original" for r in T.everyone(here, [c2])[0] if r["role"] in ("R-9", "R-10")),
+                  "everyone: a session whose copy has another role is no old window")
+            check(rc == 0 and "OLD WINDOW" in out and "TWO WINDOWS" in out and "<- this session" in out and "R-3 (last" in out, "everyone: the printed list")
+            check(any(h[1] == "c1" for h in T.find("R-1", [c2])), "find: a transcript titled `R-1 (fork)` is found as R-1")
             # read-only
             before = open(p, "rb").read()
             run(["show", "s-old", "1-9", "--full"])

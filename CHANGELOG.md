@@ -33,6 +33,25 @@ GATE-ERROR NameError("name 'now' is not defined")
 
 ---
 
+## 0.99.0
+
+- **磁碟空間：外掛只提醒，由各專案的 session 自己清理**（擁有者 2026-12-26：「dispatch-guard plugin 本身只做提醒…刪除工作留給個專案 session 做」）。
+  - **剩 30%、20% 以下：** 每個 session 各提醒一次，請它清自己專案的殘留；沒東西可清就警告擁有者。
+  - **剩 10% 以下：** 要求 session 清不出空間時寫好 `HANDOFF.md` 並停止作業；每小時再提醒一次。不擋任何動作。
+  - 看的是專案、`~/.claude`、`~/.codex` 和 `scratch_root` 所在的磁碟。設定：`disk_note`、`disk_warn_pct`、`disk_stop_pct`。
+- **新工具 `codex_clean.py`：清掉目前這個專案的 Codex 舊對話和舊圖。** 預設只列出，加 `--delete` 才刪。每個帳號保留最近 3 個有紀錄的日子，圖片 3 天沒動才刪；
+  別的專案的、你自己在 Codex 裡的對話、agent 開頭而後來有人接著講的對話、看不出是誰的都不動。
+- ⚠ **移除 0.97.0 的自動刪除。** `scratch_emergency`、`temp_expire`、`temp_expire_dirs`、`temp_expire_days`、`scratch_low_gib`、`scratch_target_gib`、`scratch_min_age_days`
+  和 `scratch_expire.py` 都沒有了；設定檔裡還留著不會出錯，但不再有作用。設成 `"delete"` 的電腦會在畫面上看到一次說明。
+- **`/fork` 複製出來的 session 自動改回原名，並可以一句話請大家接手**（擁有者 2026-12-26：「請讓這種情況讓主控自動找到大家，並且讓大家的 Session Name 自動改回 {SessionName}」）。
+  - 「<名稱> (fork)」和「<名稱> (fork 2)」會變回「<名稱>」，前提是沒有其他開著的 session 用這個名稱；舊視窗還開著就先不改，並請你關掉。你自己改的名稱優先。
+  - 在一個 session 說「請大家接手繼續」：它用新的 `takeover.py everyone` 找出這個專案開著的 session，逐一轉達，並回報哪些角色沒有開視窗。
+  - 名稱含空格、中文或 `.` 的不會自動改回。ADR `Memory/tasks/20261226-101500-fork-takeover/`。
+- **規範：** Codex 的回答和圖片，呼叫一結束就要複製到專案裡；不論什麼原因要求 session 停下來，都要同時要求寫 `HANDOFF.md`。
+- ADR `Memory/tasks/20261226-092738-codex-log-prune/`。
+
+---
+
 ## 0.98.0
 
 - **擋下會殺到 VS Code 的 `pkill`／`killall`（新檢查 `guard_process_kill`）**（擁有者 2026-12-25：「要」）。當天一個 session 為了停掉一個卡住的
@@ -4375,6 +4394,33 @@ GATE-ERROR NameError("name 'now' is not defined")
 ```
 
 **The fix:** update to 0.7.0 or later, then open a new session.
+
+---
+
+## 0.99.0
+
+- **Disk space: the plugin only reminds, each project's sessions clean** (owner 2026-12-26: 「dispatch-guard plugin 本身只做提醒…刪除工作
+  留給個專案 session 做」).
+  - **30 % and 20 % free or less:** every session is told once to clean its own project's leftovers and, with nothing left to delete, to
+    warn the owner.
+  - **10 % free or less:** a session that cannot make room writes `HANDOFF.md` and stops; told again every hour. Nothing is refused.
+  - It looks at the disks of the project, `~/.claude`, `~/.codex` and `scratch_root`. Settings: `disk_note`, `disk_warn_pct`, `disk_stop_pct`.
+- **New tool `codex_clean.py`: deletes the current project's old Codex sessions and images.** It only lists them unless you add `--delete`.
+  Per account it keeps the 3 most recent days that have records, and images touched in the last 3 days. Other projects' sessions, your own
+  conversations in Codex, an agent's call that somebody continued later, and anything whose owner is unclear are never touched.
+- ⚠ **0.97.0's automatic deletion is removed.** `scratch_emergency`, `temp_expire`, `temp_expire_dirs`, `temp_expire_days`, `scratch_low_gib`,
+  `scratch_target_gib`, `scratch_min_age_days` and `scratch_expire.py` are gone. Leaving the keys in a config is harmless but does nothing;
+  a machine that had `"delete"` is told once on screen.
+- **A session copied with `/fork` gets its name back by itself, and one sentence makes everyone take over** (owner 2026-12-26: 「請讓這種情況讓主控自動找到
+  大家，並且讓大家的 Session Name 自動改回 {SessionName}」).
+  - "<name> (fork)" and "<name> (fork 2)" become "<name>", as long as no other open session is called that; while the old window is open nothing
+    is renamed and you are asked to close it. A name you gave yourself wins.
+  - Say 「請大家接手繼續」 ("everyone take over") in one session: it lists the project's open sessions with the new `takeover.py everyone`, passes the order on
+    to each, and reports which roles have no open window.
+  - Names with spaces, Chinese characters or `.` are not restored. ADR `Memory/tasks/20261226-101500-fork-takeover/`.
+- **Rules:** copy a Codex answer or image into the project as soon as the call returns; whoever tells a session to stop, for any reason, asks
+  for `HANDOFF.md` too.
+- ADR `Memory/tasks/20261226-092738-codex-log-prune/`.
 
 ---
 

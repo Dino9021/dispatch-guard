@@ -935,17 +935,28 @@ claude-mem 的背景程式有時會讀不到 Claude Code 的登入（macOS 鑰�
   背景程式。`claude_mem_heal: false`：只告訴你怎麼做，不自己修。Windows 和 Linux 什麼都不做。
   ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`。
 
-## 暫存碟快滿時（0.97.0）
+## 磁碟空間不足時（0.99.0）
 
-設了 `scratch_root` 的電腦，子任務的暫存都放在那顆碟上。平常由 session 自己清：它寫下任務的 `HANDOFF.md` 或 `RESULT.md` 時，會收到
-那個任務留下的暫存清單和處理步驟。外掛每小時檢查一次，剩不到 30 GiB 時，每個 session 都會被通知，你的畫面也會出現一行。
+**外掛只提醒，自己什麼都不刪。** 什麼還要用只有各專案自己知道，所以由專案的 session 清理（擁有者 2026-12-26）。
 
-- **會不會自動刪檔案？** 預設不會。只有你在 `~/.claude/dispatch-guard/config.json` 設 `"scratch_emergency": "delete"`，而且通知一小時後空間
-  還是不足，才會從最久沒動的開始，刪 3 天沒人碰的子任務暫存，直到剩 50 GiB。每一筆都記在 `scratch-expire.log`。
-- **要留的東西：** 在那個資料夾裡放一個名為 `.dispatch-guard-keep` 的空檔案。
-- **系統暫存資料夾** 也可以一起清：列在 `temp_expire_dirs`，並把 `temp_expire` 設成 `"delete"`；7 天沒人碰的項目才刪。
-- **先看會刪什麼：** `bash ~/.claude/dispatch-guard/run.sh scratch_expire.py --dry-run`。
-- 沒有任何 session 在執行時，不會檢查也不會刪。ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`。
+- **看哪些磁碟：** 專案所在的、`~/.claude` 和 `~/.codex` 所在的，以及 `scratch_root` 所在的。共用同一份空間的分區只算一顆。
+- **剩 30%、20% 以下：** 每個 session 各提醒一次，請它先清自己專案的殘留；沒東西可清就警告你。你的畫面也會出現一行。
+- **剩 10% 以下：** 要求 session 清不出空間時，做完手邊的、提交、寫好 `HANDOFF.md`，然後停止作業並請你處理；每小時再提醒一次。
+  外掛不會擋下任何動作，清理才做得下去。
+- **調整：** `disk_warn_pct`（預設 `[30, 20]`）、`disk_stop_pct`（預設 `10`）、`disk_note: false` 關掉。
+- **任務結束時：** 設了 `scratch_root` 的電腦，session 寫下任務的 `HANDOFF.md` 或 `RESULT.md` 時，會收到那個任務留下的暫存清單和處理步驟。
+  要留的資料夾，在裡面放一個名為 `.dispatch-guard-keep` 的空檔案。
+
+**清 Codex 的舊對話和舊圖：** Codex 會自己留一份每次的對話和圖片，久了很大。在專案資料夾裡執行：
+
+```
+bash ~/.claude/dispatch-guard/run.sh codex_clean.py             列出會刪什麼，不刪
+bash ~/.claude/dispatch-guard/run.sh codex_clean.py --delete    真的刪，無法復原
+```
+
+它只處理**目前這個專案**的：每個 Codex 帳號保留最近 3 個有紀錄的日子，圖片 3 天沒動才刪；你自己在 Codex 裡的對話、agent 開頭而後來有人接著講的對話、別的專案的、看不出是誰的，一律不動。
+資料夾已經刪掉的，看紀錄裡的 git 遠端網址：是別的專案的就不動；沒有記網址的，算目前這個專案的。
+ADR `Memory/tasks/20261226-092738-codex-log-prune/`。
 
 
 ## 怎麼看那些數字
@@ -1463,6 +1474,10 @@ bash ~/.claude/dispatch-guard/run.sh usage.py --codex-verdict          # 加 --j
 關掉舊分頁，開新 session 說「請接手 <角色>」。新 session 用 `takeover.py` 找到這台電腦上那個角色的舊對話紀錄，原文讀出最後幾輪、
 它是怎麼結束的、它寫過的 HANDOFF.md，需要時再讀任何一段，然後接下角色名稱繼續做。只讀，不改舊紀錄、不碰帳號綁定；
 內容不過濾，只有憑證類的值會遮蔽；新舊不是同一個組織（或查不到）時要你同意才讀。細節見 `skills/takeover/SKILL.md`。
+
+⭐ **用 `/fork` 複製對話來接手（0.99.0）。** 複製出來的 session 叫「<名稱> (fork)」，舊視窗關掉後會自動改回「<名稱>」，不用再 `/rename`：開場時就改，
+或下一次收到你或其他 session 的訊息時改。全部複製好之後，只要在其中一個說「**請大家接手繼續**」：它會找出這個專案開著的其他 session、逐一轉達你的話，
+再告訴你誰已經繼續、哪個角色還沒開視窗。舊視窗還開著時不會搶名稱，會請你關掉。
 
 ⛔ **第一行要以 `Codex:` 開頭才算數。** 0.76.0 以前的版本不認得這個參數，會改印 Claude 的用量結論，離開碼還重疊
 （兩邊的 0 都是 GO；舊版的 2 是 STOP，這裡是 WAIT）。其他輸出一律當成 `UNAVAILABLE not-installed`。
@@ -2961,20 +2976,33 @@ old one and inherits its environment); `claude-mem stop` then `claude-mem start`
   claude-mem file; it only restarts its worker. `claude_mem_heal: false`: you are told how, nothing is restarted. Windows
   and Linux: nothing happens. ADR `Memory/tasks/20261219-083712-claude-mem-keychain-heal/`.
 
-## When the scratch disk is nearly full (0.97.0)
+## When disk space runs short (0.99.0)
 
-On a machine with `scratch_root` set, sub-task scratch lives on that disk. Normally the session cleans it: when it writes
-its task's `HANDOFF.md` or `RESULT.md` it gets the list of scratch that task left, and the steps. The disk is checked once an hour; under 30 GiB free every
-session is told, and you see one line on screen.
+**The plugin only reminds; it deletes nothing by itself.** Only a project knows what it still needs, so the project's sessions
+clean (owner 2026-12-26).
 
-- **Does it delete files by itself?** Not by default. Only when you set `"scratch_emergency": "delete"` in
-  `~/.claude/dispatch-guard/config.json`, and space is still short an hour after the notice, does it delete sub-task
-  scratch nobody touched for 3 days, oldest first, until 50 GiB are free. Each one is logged in `scratch-expire.log`.
-- **To keep something:** put an empty file named `.dispatch-guard-keep` in that folder.
-- **System temp folders** can be cleaned too: list them in `temp_expire_dirs` and set `temp_expire` to `"delete"`; only
-  entries nobody touched for 7 days go.
-- **To see what would go:** `bash ~/.claude/dispatch-guard/run.sh scratch_expire.py --dry-run`.
-- With no session running, nothing is checked or deleted. ADR `Memory/tasks/20261225-120541-cache-disk-expiry/`.
+- **Which disks:** the project's, the one of `~/.claude` and `~/.codex`, and the one of `scratch_root`. Volumes that share one
+  free space count as one disk.
+- **30 % free or less, and again at 20 %:** every session is told once to clean its own project's leftovers first and, with nothing
+  left to delete, to warn you. You see one line on screen.
+- **10 % free or less:** a session that cannot make room finishes what is in flight, commits, writes `HANDOFF.md`, stops and asks you
+  to act; told again every hour. Nothing is refused, or the cleaning could not go on.
+- **Settings:** `disk_warn_pct` (default `[30, 20]`), `disk_stop_pct` (default `10`), `disk_note: false` turns it off.
+- **When a task ends:** on a machine with `scratch_root` set, a session that writes its task's `HANDOFF.md` or `RESULT.md` gets the
+  list of scratch that task left, and the steps. To keep a folder, put an empty file named `.dispatch-guard-keep` in it.
+
+**Old Codex sessions and images:** Codex keeps its own copy of every session and image, and they add up. In the project's folder:
+
+```
+bash ~/.claude/dispatch-guard/run.sh codex_clean.py             shows what would go, deletes nothing
+bash ~/.claude/dispatch-guard/run.sh codex_clean.py --delete    deletes it; this cannot be undone
+```
+
+It handles **the current project** only. Per Codex account it keeps the 3 most recent days that have records, and images touched in
+the last 3 days. Your own conversations in Codex, an agent's call that somebody continued later, other projects' sessions and anything
+whose owner is unclear are never touched. When a session's folder is gone, the git remote in its record decides: another project's stays;
+with no remote recorded it counts as this project's.
+ADR `Memory/tasks/20261226-092738-codex-log-prune/`.
 
 
 ## Seeing the numbers
@@ -3523,6 +3551,11 @@ ended and the HANDOFF.md files it wrote, verbatim, reads any other part on deman
 continues. Read-only: no transcript is changed and the account binding is not touched. Nothing is filtered except
 credential-like values; when the organizations differ (or are unknown) it reads only after you agree. Details:
 `skills/takeover/SKILL.md`.
+
+⭐ **Taking over with `/fork` (0.99.0).** A copied session is called "<name> (fork)"; once the old window is closed it becomes "<name>" again by itself, with no
+`/rename`: at its start, or at the next message from you or from another session. When all copies are open, say 「請大家接手繼續」 ("everyone take over") in
+one of them: it finds the project's other open sessions, passes your words on to each, and tells you who goes on and which role has no open window.
+While the old window is open the name is not taken; you are asked to close it.
 
 ⛔ **Trust it only when the first line starts with `Codex:`.** A plugin older than 0.76.0 does not
 know the flag and prints the CLAUDE verdict, with overlapping exit codes (0 is GO in both; 2 is STOP

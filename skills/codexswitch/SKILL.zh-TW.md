@@ -48,7 +48,8 @@ CODEX_HOME=<照 codex_home 印出來的樣子> codex exec --skip-git-repo-check 
 - 優先用這種照字面寫的方式，不要用 `$CS run <名稱> -- codex ...`：`run` 是在程式裡設定資料夾，沒有任何檢查看得到它用哪個帳號。
 - 呼叫 Codex 的其他細節（prompt 從 stdin 給、`-C`、`-o`、log、批次）照你專案自己的 Codex 說明和 dispatch-guard 的 Codex 判定
   （`usage.py --codex-verdict --codex-home <資料夾>`）。
-- 那次呼叫的對話紀錄和 log 會放在那個帳號的資料夾，不在 `~/.codex`。
+- 那次呼叫的對話紀錄、log 和圖片會放在那個帳號的資料夾，不在 `~/.codex`，而且是暫時的：呼叫一結束就把專案需要的複製進專案
+  （`dispatch-guard:dispatch-protocol`〈Codex 自己留的那一份是暫時的〉）。
 
 ## 步驟 4. 呼叫因額度失敗時
 

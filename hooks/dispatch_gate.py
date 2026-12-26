@@ -190,9 +190,12 @@ DEFAULTS = {
     "claude_mem_heal": True,
     # ⭐ 0.97.0 (ADR Memory/tasks/20261225-120541-cache-disk-expiry D3): a session that writes its task's HANDOFF.md or
     # RESULT.md is told what scratch that task left on the scratch_root disk, and cleans it itself. False: never told.
-    # ⛔ The switches that DELETE are not here on purpose: hooks/scratch_expire.py reads them from the machine's own
-    # config only, so a repository's committed config cannot turn deletion on.
     "scratch_note": True,
+    # ⭐ 0.99.0 (ADR Memory/tasks/20261226-092738-codex-log-prune D1): every session is told when a disk its project uses has this
+    # share free or less. ⛔ Only told: the owner's principle is that this plugin never deletes and never decides what may go.
+    "disk_note": True,
+    "disk_warn_pct": [30, 20],
+    "disk_stop_pct": 10,
     # ⭐ ARM THE RESUME AUTOMATICALLY once there is something worth resuming. Default ON.
     # The one thing the owner cannot recover from is a run that ends with nobody having
     # armed anything - the handoff is on disk and nothing ever reads it. ⚠ Arming is
@@ -3235,7 +3238,7 @@ def start_model_warning(payload, root, sdir, cfg):
     settings key is only a default that --model, the IDE's own choice and managed settings override.
     """
     src = payload.get("source")
-    if src not in ("startup", "resume") or payload.get("agent_id") or not attended():
+    if src not in ("startup", "resume", "fork") or payload.get("agent_id") or not attended():
         return "", ""
     sid = payload.get("session_id")
     if not sid or os.path.exists(state_path(sdir, sid, "unattended-declared")):
@@ -3243,7 +3246,7 @@ def start_model_warning(payload, root, sdir, cfg):
     given = payload.get("model")
     if isinstance(given, str) and given.strip():
         model = given.strip()
-    elif src == "resume":
+    elif src in ("resume", "fork"):
         model = newest_model(payload.get("transcript_path"))
     else:
         model = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or settings_value(
@@ -3557,14 +3560,14 @@ def scratch_task_note(root, sdir, cfg, sid, tool, tool_input):
     scr = scratch_root.resolve(sdir, root)
     if scr["mode"] != "external":
         return ""
-    import scratch_expire
+    import disk_space
     mark = state_path(sdir, sid, "scratch-note")
     told = usage.read_json(mark, {})
     told = told if isinstance(told, dict) else {}
     notes, changed = [], False
     for name in names:
         before = told.get(name)
-        got = scratch_expire.task_note(os.path.join(scr["base"], name), runnable("scratch_clean.py"),
+        got = disk_space.task_note(os.path.join(scr["base"], name), runnable("scratch_clean.py"),
                                        told=before if isinstance(before, (int, float)) else 0)
         if got:                                      # text "" = less than last told: grow from there again (B3)
             told[name], changed = got[0], True
@@ -3578,48 +3581,35 @@ def scratch_task_note(root, sdir, cfg, sid, tool, tool_input):
     return "\n\n".join(notes)
 
 
-def scratch_low_note(payload, root, sdir):
-    """(text, screen) while the scratch disk is nearly full, once per session + agent and low period, else (None, None).
+def disk_low_note(payload, root, sdir, cfg):
+    """(text, screen) when a disk this project uses is short of space, once per session + agent and band, else (None, None).
 
-    ADR 20261225-120541 D6. Never on an Agent call, whose emission path carries no screen line: the next call says it.
+    ADR 20261226-092738 D1. A reminder, never a refusal. Never on an Agent call, whose emission path carries no screen line: the
+    next call says it.
     """
     if payload.get("tool_name") == "Agent":
         return None, None
-    import scratch_expire
-    got = scratch_expire.low_notice(sdir, runnable("scratch_clean.py"))
-    if not got:
-        return None, None
-    episode, text, screen, stalled = got
-    key = "%d%s" % (episode, "-stalled" if stalled else "")    # "it stopped" is news to whoever was told before (B2)
+    import disk_space
+    screen = None if payload.get("agent_id") else disk_space.retired(sdir)
+    if not cfg.get("disk_note", True):
+        return None, screen
     agent = payload.get("agent_id")
-    mark = state_path(sdir, payload.get("session_id"), "scratch-low" + ("-" + str(agent) if agent else ""))
-    if _read_state(mark) == key:
-        return None, None
-    try:
-        os.makedirs(os.path.dirname(mark), exist_ok=True)
-        with open(mark, "w", encoding="utf-8") as f:
-            f.write(key)
-    except OSError:
-        pass                                         # told again next time rather than never, like ws_ports_note
-    scratch_expire.mark_told(sdir, episode)          # the hour before any deletion counts from the first notice
-    log(root, "SCRATCH-LOW told%s" % (" agent=" + str(agent) if agent else ""))
-    return text, None if agent else screen
-
-
-def scratch_expire_fork(sdir):
-    """Fork `scratch_expire.py --run` detached when it is due; never wait (ADR 20261225-120541 D7)."""
-    import scratch_expire
-    if not scratch_expire.due(sdir):
-        return False
-    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "cwd": sdir,
-          "env": dict(os.environ, CLAUDE_DISPATCH_DIR=sdir)}
-    if os.name == "nt":                              # NO_WINDOW, not DETACHED: the job runs git, which would open one
-        kw["creationflags"] = (getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                               | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200))
-    else:
-        kw["start_new_session"] = True
-    subprocess.Popen([sys.executable, os.path.join(HERE, "scratch_expire.py"), "--run"], **kw)
-    return True
+    mark = state_path(sdir, payload.get("session_id"), "disk-low" + ("-" + str(agent) if agent else ""))
+    told = usage.read_json(mark, {})
+    told = told if isinstance(told, dict) else {}
+    text, line, now_told = disk_space.low_notice(
+        disk_space.disks(root, sdir), told, disk_space.bands(cfg), (runnable("scratch_clean.py"), runnable("codex_clean.py")),
+        agent=bool(agent))
+    if now_told != told:
+        try:
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            with open(mark, "w", encoding="utf-8") as f:
+                json.dump(now_told, f)
+        except OSError:
+            pass                                     # told again next time rather than never, like ws_ports_note
+    if text:
+        log(root, "DISK-LOW told%s %s" % (" agent=" + str(agent) if agent else "", text.split("\n")[0][:200]))
+    return text, join_screen(line, screen)
 
 
 def handoffs_written(sdir, session_id):
@@ -3829,7 +3819,7 @@ def wake_reason(payload, cfg, now=None):
     now = now if now is not None else time.time()
     ev = payload.get("hook_event_name")
     if ev == "SessionStart":
-        return {"resume": "resumed", "clear": "after /clear",
+        return {"resume": "resumed", "fork": "a copy made with /fork", "clear": "after /clear",
                 "compact": "after a context compaction"}.get(payload.get("source"))
     if ev != "UserPromptSubmit":
         return None
@@ -3873,7 +3863,7 @@ def cowork_wake_note(payload, root, sdir, cfg, now=None):
         # backed by guard_wake_checkin - the first write / commit that is not a check-in is refused once.
         # A headless resume that stops must not check in (coordination.md 2.8); idle gaps, /clear and
         # compaction change no name or [ref], so they keep the reminder only.
-        if (payload.get("hook_event_name") == "SessionStart" and payload.get("source") == "resume"
+        if (payload.get("hook_event_name") == "SessionStart" and payload.get("source") in ("resume", "fork")
                 and attended() and not payload.get("agent_id")):
             cmd_guards._write(ctx["state"](cmd_guards.WAKE_MARK), why)
             log(root, "WAKE-CHECKIN-DUE sid=%s" % str(sid)[:8])
@@ -5053,7 +5043,7 @@ def end_unattended_at_start(payload, root, sdir):
     ⭐ SAID ON SCREEN, not only logged: an owner who restarts in the middle of an unattended run
     must learn that the run is attended again unless they say the word once more.
     """
-    if payload.get("source") not in ("startup", "resume") or payload.get("agent_id"):
+    if payload.get("source") not in ("startup", "resume", "fork") or payload.get("agent_id"):
         return "", ""
     sid = payload.get("session_id")
     if not sid:
@@ -5088,11 +5078,11 @@ def on_session_start(payload, root, sdir, cfg):
         # ⭐ 0.86.0: a new start for the session-model reminder - startup and resume only, never
         # compact or /clear (ADR 20261210-212950 D6). See model_epoch().
         # ⭐ 0.87.0: a held prompt or a recorded switch never outlives a start, a restart or a /clear.
-        if payload.get("source") in ("startup", "resume", "clear") and not payload.get("agent_id"):
+        if payload.get("source") in ("startup", "resume", "fork", "clear") and not payload.get("agent_id"):
             drop_state(sdir, payload.get("session_id"), "model-prompt-held")
-        if payload.get("source") in ("startup", "resume") and not payload.get("agent_id"):
+        if payload.get("source") in ("startup", "resume", "fork") and not payload.get("agent_id"):
             drop_state(sdir, payload.get("session_id"), "model-current")
-        if payload.get("source") in ("startup", "resume"):
+        if payload.get("source") in ("startup", "resume", "fork"):
             with open(state_path(sdir, payload.get("session_id"), "model-epoch"), "w",
                       encoding="utf-8") as f:
                 f.write("%d-%s" % (int(time.time() * 1000), os.urandom(4).hex()))
@@ -6305,11 +6295,6 @@ def main():
         claude_mem_heal_fork(sdir, cfg)
     except Exception as exc:
         log(root, "CLAUDE-MEM-HEAL-FORK-FAILED %r" % (exc,))
-    # ⭐ 0.97.0: the scratch disk's check - at most hourly, and only where the machine's config names a folder.
-    try:
-        scratch_expire_fork(sdir)
-    except Exception as exc:
-        log(root, "SCRATCH-EXPIRE-FORK-FAILED %r" % (exc,))
     # ⭐ 0.75.7: a sub-agent's own event keeps ITS background slot alive and records background
     # work it starts (see note_background_activity). ⛔ WRAPPED: this runs BEFORE every
     # PreToolUse branch, and an exception here would make the gate print nothing - an allow -
@@ -6444,13 +6429,13 @@ def main():
             ws_text, post_screen = ws_ports_note(payload, root, sdir, cfg)
         except Exception as exc:
             log(root, "WINDOWSERVER-NOTE-FAILED %r" % (exc,))
-        # ⭐ 0.97.0: the full-disk notice rides with it, so a refusal of this same call carries both.
+        # ⭐ 0.99.0: the disk-space notice rides with it, so a refusal of this same call carries both.
         try:
-            low_text, low_screen = scratch_low_note(payload, root, sdir)
+            low_text, low_screen = disk_low_note(payload, root, sdir, cfg)
             ws_text = "\n\n".join(t for t in (ws_text, low_text) if t) or None
             post_screen = join_screen(post_screen, low_screen)
         except Exception as exc:
-            log(root, "SCRATCH-LOW-FAILED %r" % (exc,))
+            log(root, "DISK-LOW-FAILED %r" % (exc,))
         wind = "\n\n".join(t for t in (wind, ws_text) if t) or None
     elif post_note:
         # ⭐ the HANDOFF-write arm's ARMED line (0.68, ADR 20261001-085000 D2): to the model through

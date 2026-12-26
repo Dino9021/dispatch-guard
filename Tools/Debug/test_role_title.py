@@ -121,14 +121,14 @@ def main():
                    CLAUDE_DISPATCH_DIR=os.path.join(d, "state"))
         payload = dict(ups("title-probe-c2"), cwd=root)
         r = subprocess.run([sys.executable, repo_path("hooks", "role_title.py")], input=json.dumps(payload),
-                           capture_output=True, text=True, env=env, timeout=60)
+                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
         assert r.returncode == 0, r.stderr
         out = json.loads(r.stdout)["hookSpecificOutput"]
         assert out == {"hookEventName": "UserPromptSubmit", "sessionTitle": "Game-G1",
                        "additionalContext": out.get("additionalContext")} and "role G1" in out["additionalContext"], out
         payload = dict(ups("Game-G1"), cwd=root)
         r = subprocess.run([sys.executable, repo_path("hooks", "role_title.py")], input=json.dumps(payload),
-                           capture_output=True, text=True, env=env, timeout=60)
+                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
         assert r.returncode == 0 and r.stdout.strip() == "", "an equal title must print nothing: %r" % r.stdout
         n += 1
     # 0.79.0 (ADR Memory/tasks/20261112-144435-owner-name-restore): the owner's name, no setting.
@@ -160,11 +160,11 @@ def main():
         open(os.path.join(root, ".git"), "w").close()
         state = os.path.join(d, "state")
         env = dict(os.environ, CLAUDE_CONFIG_DIR=registry(d, []), CLAUDE_CODE_SESSION_ATTENDED="1",
-                   CLAUDE_DISPATCH_DIR=state)
+                   CLAUDE_DISPATCH_DIR=state, PYTHONIOENCODING="utf-8")      # as run.sh and run.cmd start every hook
 
         def hook(payload, env_=env):
             r = subprocess.run([sys.executable, repo_path("hooks", "role_title.py")],
-                               input=json.dumps(dict(payload, cwd=root)), capture_output=True, text=True,
+                               input=json.dumps(dict(payload, cwd=root)), capture_output=True, text=True, encoding="utf-8",
                                env=env_, timeout=60)
             assert r.returncode == 0, r.stderr
             return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
@@ -182,6 +182,45 @@ def main():
         hook(start("resume", "A-Name"))
         assert hook(ups("Owner-New")) is None
         assert hook(ups("Owner-New")) is None, "the pending restore must be gone after the rename"
+        # 0.99.0: a /fork takes its name back - at once when nobody holds it, whatever number the copy has
+        for src, was in (("resume", "CE-1 (fork)"), ("fork", "CE-1 (fork 2)"), ("resume", "CE-1_ (fork)"),
+                         ("resume", "CE-1 (fork) (fork 3)")):
+            out = hook(start(src, was))
+            assert out and out.get("sessionTitle") == "CE-1" and SID in out["additionalContext"], (was, out)
+        assert hook(ups("CE-1 (fork)"))["sessionTitle"] == "CE-1", "a copy already open when the plugin is updated"
+        for keep in ("CE-1 (forked)", "CE 1 (fork)", "(fork)", "CE-1(fork)", "CE-1 (fork x)"):
+            assert not (hook(ups(keep)) or {}).get("sessionTitle"), keep
+        for src, was in (("resume", "My Role (fork)"), ("resume", "\u4e3b\u63a7 (fork)"), ("fork", "CE-1"), ("fork", None)):
+            out = hook(start(src, was))
+            assert out and "sessionTitle" not in out and "is a copy" in out["additionalContext"], (was, out)
+        assert hook(start("startup", "CE-1 (fork)")) is None
+        assert hook(dict(start("resume", "CE-1 (fork)"), agent_id="a1")) is None
+        assert hook(start("resume", "CE-1 (fork)"), env_=dict(env, CLAUDE_CODE_SESSION_ATTENDED="0")) is None
+        # the original is still open, as N or (reloaded, not prompted yet) as N_: wait, say it once and only at a prompt
+        for i, held in enumerate(("CE-1", "CE-1_")):
+            sid = "%d2222222-0000-0000-0000-000000000000" % (i + 1)
+            busy = registry(os.path.join(d, "busy%d" % i), [{"sessionId": "old", "name": held, "pid": os.getpid()}])
+            env2 = dict(env, CLAUDE_CONFIG_DIR=busy)
+            out = hook(dict(start("resume", "CE-1 (fork)"), session_id=sid), env_=env2)
+            assert "sessionTitle" not in out and "after the old window has closed" in out["additionalContext"], out
+            out = hook(ups("CE-1 (fork)", sid), env_=env2)
+            assert "sessionTitle" not in out and "close the old window" in out["additionalContext"], out
+            assert hook(ups("CE-1 (fork)", sid), env_=env2) is None, "said twice"
+            assert hook(ups("Owner-New", sid), env_=env2) is None, "the owner's own name wins"
+            os.remove(os.path.join(busy, "sessions", "0.json"))
+            assert hook(ups("CE-1 (fork)", sid), env_=env2)["sessionTitle"] == "CE-1", "the old window has closed"
+        out = hook(ups("CE-1 (fork)"), env_=dict(env, CLAUDE_CONFIG_DIR=os.path.join(d, "none")))
+        assert "sessionTitle" not in out and "could not be read" in out["additionalContext"], out
+        # with the role keys, the role a check-in gives this id goes first; without a check-in the copy is told what it is
+        cfgp = os.path.join(root, ".claude", "dispatch-guard.json")
+        os.makedirs(os.path.dirname(cfgp), exist_ok=True)
+        with open(cfgp, "w", encoding="utf-8") as f:
+            json.dump(CFG, f)
+        out = hook(start("resume", "Game-S4 (fork)"))
+        assert out["sessionTitle"] == "Game-S4" and "ask in one sentence" not in out["additionalContext"], out
+        repo_with(root, {"S7.md": "id " + SID})
+        assert hook(ups("Game-S4 (fork)"))["sessionTitle"] == "Game-S7"
+        os.remove(cfgp)
         # never: a startup, a sub-agent, a headless session, compaction
         assert hook(start("startup", "X")) is None
         assert hook(dict(start("resume", "X"), agent_id="a1")) is None

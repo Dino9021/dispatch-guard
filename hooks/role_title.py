@@ -15,6 +15,9 @@ Remote Control's name is out of scope (hook titles do not reach an existing brid
 attended resume of a session that has a stored title N (the owner's name, or the 0.77.0 role name)
 becomes `N_` at SessionStart and `N` again at its first prompt - a title the hook sets in this run, so
 a Remote Control bridge opened after that prompt takes N too. State: `<sid>.name-restore` holds N.
+
+0.99.0 (ADR Memory/tasks/20261226-101500-fork-takeover): a /fork is titled `N (fork)`; it becomes N at its start or at the
+first prompt (a peer's message counts) at which no other live session is called N or `N_`. The title itself is the state.
 """
 
 import glob
@@ -25,6 +28,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dispatch_gate as dg  # noqa: E402
+import takeover  # noqa: E402
 import usage  # noqa: E402
 
 NAME_OK = re.compile(r"^[A-Za-z0-9-]+$")      # 0.72.1: a name with spaces was dropped by the runtime
@@ -221,6 +225,34 @@ def takeover_prompt(payload, name, sid, config_dir=None):
     return name, " dispatch-guard: this session took over %s and is now named %s." % (name, name), None, True
 
 
+def _copy_line(name, sid, named):
+    return (" dispatch-guard: this session is a copy (/fork) of %s: the same conversation under a NEW session id, `%s`.%s Its check-in and "
+            "handoff still name the old id: before you go on with the work, follow `dispatch-guard:takeover`, section \"This session is "
+            "a copy\"." % (name or "another session", sid, named))
+
+
+def fork_restore(payload, name, sid, config_dir=None):
+    """A copy titled `name (fork)`: (title or None, line, once-marker or None). See the module text."""
+    start = payload.get("hook_event_name") == "SessionStart"
+    if not RESTORE_OK.match(name) or not takeover.fork_base(payload.get("session_title")):
+        return None, _copy_line(name, sid, "") if start else "", None      # its name stays: spaces, CJK, or no ` (fork)` on it
+    holder = name_holder(name, sid, config_dir)
+    if holder == "":
+        holder = name_holder(name + TEMP, sid, config_dir)      # the original, reloaded and not prompted yet
+    title = name if holder == "" else None
+    if start:
+        return title, _copy_line(name, sid, " It is named %s again%s." % (
+            name, "" if title else " at the first prompt after the old window has closed")), None
+    if title:
+        return title, "", None
+    if holder is None:
+        return None, (" dispatch-guard: the session registry could not be read, so this copy was not named %s "
+                      "(it must never take a name another live session holds)." % name), "fork-noregistry"
+    return None, (" dispatch-guard: this session is a copy of %s, and another open session (%s) still has that name. Ask the "
+                  "owner to close the old window; this one is named %s at the next message after that."
+                  % (name, holder, name)), "fork-taken"
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
@@ -237,7 +269,16 @@ def main():
     restoring = (sid and dg.attended() and not payload.get("agent_id")
                  and event == "SessionStart" and payload.get("source") == "resume")
     title, line, once = None, "", None
-    if restoring:
+    copy_of = ""
+    if (sid and dg.attended() and not payload.get("agent_id")
+            and (event == "UserPromptSubmit" or payload.get("source") in ("resume", "fork"))
+            and not os.path.exists(dg.state_path(sdir, sid, "takeover-name")) and not role_name(payload, root, cfg)):
+        copy_of = takeover.fork_base(payload.get("session_title"))
+    if copy_of or (event == "SessionStart" and payload.get("source") == "fork" and sid and dg.attended()
+                   and not payload.get("agent_id")):
+        copy_of = copy_of or (payload.get("session_title") or "").strip()
+        title, line, once = fork_restore(payload, copy_of, sid)
+    elif restoring:
         title, name = restore_start(payload, _read(pending), role_name(payload, root, cfg))
         if title:
             try:

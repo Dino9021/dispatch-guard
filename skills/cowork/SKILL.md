@@ -176,7 +176,8 @@ already in flight without interrupting it, start nothing new, then write `HANDOF
   to the representative "stopped", with that path and its last commit.
 - The representative tells the owner when every role has stopped, and names any role that is still
   finishing (what it is waiting for, roughly how long).
-- A fresh session takes a role back with `dispatch-guard:takeover` (「請接手 <role>」).
+- A fresh session takes a role back with `dispatch-guard:takeover` (「請接手 <role>」); when the owner says 「請大家接手繼續」 in one session, that skill's
+  "Everyone takes over" tells it how to find the others and pass the order on.
 
 ---
 

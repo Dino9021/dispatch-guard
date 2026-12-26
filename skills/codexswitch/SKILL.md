@@ -55,7 +55,8 @@ CODEX_HOME=<codex_home exactly as printed> codex exec --skip-git-repo-check -s r
   see which account the call uses.
 - Everything else about calling Codex (prompt on stdin, `-C`, `-o`, logs, batching) follows your project's own Codex
   instructions and dispatch-guard's Codex verdict (`usage.py --codex-verdict --codex-home <folder>`).
-- That call's sessions and logs go under the account's folder, not `~/.codex`.
+- That call's sessions, logs and images go under the account's folder, not `~/.codex`, and are temporary: copy what the project needs into the
+  project when the call returns (`dispatch-guard:dispatch-protocol`, "Codex's own copies are temporary").
 
 ## Step 4. If the call fails with a quota error
 
